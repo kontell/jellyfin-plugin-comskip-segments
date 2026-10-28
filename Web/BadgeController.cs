@@ -135,16 +135,9 @@ public sealed class BadgeController : ControllerBase
 
                     var scanning = _live.IsTracking(path);
                     int? minutes = null;
-                    if (scanning && _live.GetLiveEdl(path) is { } edl)
+                    if (scanning && _live.GetLiveBreaks(path) is { } found)
                     {
-                        try
-                        {
-                            minutes = Minutes(EdlParser.Parse(edl, 0), roundUp: false);
-                        }
-                        catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException)
-                        {
-                            // Being rewritten by Comskip at this instant; show "scanning" without a count.
-                        }
+                        minutes = Minutes(found, roundUp: false);
                     }
 
                     var recordingItem = _libraryManager.FindByPath(path, false);
@@ -191,25 +184,24 @@ public sealed class BadgeController : ControllerBase
         }
 
         var segments = new List<LiveSegment>();
-        if (_live.GetLiveEdl(path) is { } edl)
+        if (_live.GetLiveBreaks(path) is { } breaks)
         {
             try
             {
                 var cfg = Plugin.Instance?.Configuration ?? new PluginConfiguration();
-                IReadOnlyList<CommercialBreak> breaks = EdlParser.Parse(edl, 0);
                 var ffprobe = _serviceProvider.GetService<MediaBrowser.Controller.MediaEncoding.IMediaEncoder>()?.ProbePath;
                 if (cfg.AlignComskipClock && breaks.Count > 0 && !string.IsNullOrEmpty(ffprobe))
                 {
                     // Comskip's clock starts at the first decodable picture (see ComskipClock).
                     breaks = ComskipClock.Shift(breaks, await ComskipClock.LiveOffsetAsync(ffprobe, path, ct).ConfigureAwait(false));
                 }
-
-                segments.AddRange(EdlParser.Pad(breaks, cfg.PaddingSeconds).Select(b => new LiveSegment("Commercial", b.StartTicks, b.EndTicks)));
             }
             catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException)
             {
-                // Being rewritten by Comskip at this instant; the next poll gets it.
+                // The offset could not be read this time; the next poll tries again.
             }
+
+            segments.AddRange(breaks.Select(b => new LiveSegment("Commercial", b.StartTicks, b.EndTicks)));
         }
 
         return Ok(new LiveResponse(true, segments));
