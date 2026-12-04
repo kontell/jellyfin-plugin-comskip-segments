@@ -82,19 +82,6 @@ public sealed class FingerprintStore
         }
     }
 
-    /// <summary>Marks a fingerprint as made of a recording before its commercials were cut (see <see cref="FingerprintEntry.PreCut"/>).</summary>
-    public void MarkPreCut(Guid id)
-    {
-        lock (_gate)
-        {
-            if (_entries.TryGetValue(id, out var e) && !e.PreCut)
-            {
-                _entries[id] = e with { PreCut = true };
-                SaveIndex();
-            }
-        }
-    }
-
     public void Remove(Guid id)
     {
         lock (_gate)

@@ -126,10 +126,4 @@ public static partial class LeadIn
         changed = true;
         return rest;
     }
-
-    private static double ToHalfHour(DateTime t)
-    {
-        var intoHalf = (t.Minute % 30 * 60) + t.Second + (t.Millisecond / 1000.0);
-        return intoHalf == 0 ? 0 : HalfHour - intoHalf;
-    }
 }
