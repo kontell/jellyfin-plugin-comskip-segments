@@ -1,13 +1,14 @@
 using System;
-using System.Collections.Generic;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Threading;
+using System.Text.Json;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.ComskipSegments.Comskip;
+using MediaBrowser.Common.Configuration;
 using Microsoft.Extensions.Logging;
 
 namespace Jellyfin.Plugin.ComskipSegments.Detection;
@@ -72,7 +73,16 @@ public sealed class LiveScanCoordinator : IDisposable
 
     private readonly ILogger<LiveScanCoordinator> _logger;
     private readonly ConcurrentDictionary<string, LiveJob> _jobs = new(StringComparer.OrdinalIgnoreCase);
-    private readonly ConcurrentDictionary<string, int> _restarts = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, Restarts> _restarts = new(StringComparer.OrdinalIgnoreCase);
+
+    // Per recording path: the last answer GetLiveBreaksAsync gave, on Comskip's clock. Kept
+    // apart from the job, and on disk (_answersFile), so that a Comskip process started again
+    // after it gave up, or after a server restart, cannot withdraw breaks it has not reached
+    // yet, and so that the provider keeps serving the breaks between the live job's end and
+    // the final result (ForgetLiveBreaks).
+    private readonly ConcurrentDictionary<string, LiveAnswer> _answers = new(StringComparer.OrdinalIgnoreCase);
+    private readonly string? _answersFile;
+    private readonly object _answersSaveGate = new();
 
     // Orders the live publishes and the harvest: a publish in flight finishes before
     // the harvest drops the job, and none starts after (the publisher re-checks
@@ -80,7 +90,19 @@ public sealed class LiveScanCoordinator : IDisposable
     private readonly SemaphoreSlim _publishGate = new(1, 1);
     private bool _disposed;
 
-    public LiveScanCoordinator(ILogger<LiveScanCoordinator> logger) => _logger = logger;
+    public LiveScanCoordinator(ILogger<LiveScanCoordinator> logger, IApplicationPaths applicationPaths)
+    {
+        _logger = logger;
+        try
+        {
+            _answersFile = Path.Combine(PluginDataFolder.Get(applicationPaths, logger), "live-breaks.json");
+            LoadAnswers();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            _logger.LogWarning(ex, "Could not read the live breaks kept from before the restart");
+        }
+    }
 
     /// <summary>True if a live job is already tracked for this path.</summary>
     public bool IsTracking(string path) => _jobs.ContainsKey(Normalize(path));
@@ -106,7 +128,7 @@ public sealed class LiveScanCoordinator : IDisposable
             return;
         }
 
-        var restarts = _restarts.GetValueOrDefault(key);
+        var restarts = _restarts.TryGetValue(key, out var r) ? r.Count : 0;
         if (restarts > MaxRestarts)
         {
             return; // gave up on this recording; said so when the count ran out
@@ -176,46 +198,72 @@ public sealed class LiveScanCoordinator : IDisposable
     }
 
     /// <summary>
-    /// The commercial breaks the live job for <paramref name="mediaPath"/> has found so
-    /// far, in order, with the configured padding applied. Null when no live job tracks
-    /// this path, its process already gave up (see class remarks), or it has nothing to
-    /// say yet. A read that caught Comskip mid-rewrite, or an empty one after a list that
-    /// had breaks, returns the previous answer; while a restarted process is still
-    /// catching up, breaks it has not reached yet are kept from the previous answer.
+    /// The commercial breaks found so far in the recording at <paramref name="mediaPath"/>,
+    /// in order and padded. A tracked job answers from its live list. A read that caught Comskip
+    /// mid-rewrite, or an empty one after a list that had breaks, gives the previous answer;
+    /// while a restarted process is still catching up, breaks it has not reached yet are kept
+    /// from the previous answer, also across a server restart. A job that has finished with
+    /// the whole file answers from its complete list until it is harvested. With no job
+    /// tracked (between a self-exit and the restart, before the starter's first pass after a
+    /// server restart, or between the harvest and the final result) the previous answer
+    /// stands until <see cref="ForgetLiveBreaks"/>. Null when nothing is known.
     /// </summary>
-    public IReadOnlyList<CommercialBreak>? GetLiveBreaks(string mediaPath)
+    public Task<IReadOnlyList<CommercialBreak>?> GetLiveBreaksAsync(string mediaPath, CancellationToken cancellationToken)
+        => Task.FromResult(Answer(mediaPath));
+
+    /// <summary>
+    /// Drop what is remembered of a recording's live breaks: its final result is stored, or
+    /// it is gone.
+    /// </summary>
+    public void ForgetLiveBreaks(string mediaPath)
     {
-        if (!_jobs.TryGetValue(Normalize(mediaPath), out var job))
+        var key = Normalize(mediaPath);
+        _restarts.TryRemove(key, out _);
+        if (_answers.TryRemove(key, out _))
         {
-            return null;
+            SaveAnswers();
+        }
+    }
+
+    /// <summary>The current answer (see <see cref="GetLiveBreaksAsync"/>).</summary>
+    private IReadOnlyList<CommercialBreak>? Answer(string mediaPath)
+    {
+        var key = Normalize(mediaPath);
+        var last = _answers.TryGetValue(key, out var known) ? known.Breaks : null;
+        if (!_jobs.TryGetValue(key, out var job))
+        {
+            return last;
         }
 
+        bool finished;
         try
         {
-            if (job.Process.HasExited)
-            {
-                return null;
-            }
+            finished = job.Process.HasExited;
         }
         catch (InvalidOperationException)
         {
-            return null;
+            return last; // harvested or disposed meanwhile
+        }
+
+        if (finished && !FinishedWithFile(job, mediaPath))
+        {
+            return last; // gave up part-way: PruneStale drops it and the starter brings it back
         }
 
         if (!TryReadStable(job.EdlPath, out var text))
         {
-            return job.LastBreaks;
+            return last;
         }
 
         var padding = Plugin.Instance?.Configuration.PaddingSeconds ?? 0;
         var pass = EdlParser.ParseLines(text.Split('\n'), padding);
-        if (pass.Count == 0 && job.LastBreaks is { Count: > 0 })
+        if (pass.Count == 0 && last is { Count: > 0 })
         {
-            return job.LastBreaks; // Comskip's live list only ever grows: an empty read is a truncated one
+            return last; // Comskip's live list only ever grows: an empty read is a truncated one
         }
 
         IReadOnlyList<CommercialBreak> result = pass;
-        if (job.LastBreaks is { Count: > 0 } last && ReadProgress(job.Process.Id, mediaPath) is < MinHarvestProgress)
+        if (!finished && last is { Count: > 0 } && ReadProgress(job.Process.Id, mediaPath) is < MinHarvestProgress)
         {
             // Catching up after a restart: this list is a prefix of what the previous
             // process had seen. Keep the breaks beyond where it has reached.
@@ -223,8 +271,53 @@ public sealed class LiveScanCoordinator : IDisposable
             result = pass.Concat(last.Where(b => b.StartTicks > reach)).OrderBy(b => b.StartTicks).ToList();
         }
 
-        job.LastBreaks = result;
+        if (last is null || !last.SequenceEqual(result))
+        {
+            _answers[key] = new LiveAnswer(result, DateTime.UtcNow);
+            SaveAnswers();
+        }
+
         return result;
+    }
+
+    private void LoadAnswers()
+    {
+        if (_answersFile is null || !File.Exists(_answersFile))
+        {
+            return;
+        }
+
+        var saved = JsonSerializer.Deserialize<Dictionary<string, LiveAnswer>>(File.ReadAllText(_answersFile));
+        var cutoff = DateTime.UtcNow - MaxJobAge;
+        foreach (var (path, answer) in saved ?? new Dictionary<string, LiveAnswer>())
+        {
+            if (answer.Breaks is not null && answer.UpdatedUtc >= cutoff && File.Exists(path))
+            {
+                _answers[path] = answer;
+            }
+        }
+    }
+
+    private void SaveAnswers()
+    {
+        if (_answersFile is null)
+        {
+            return;
+        }
+
+        lock (_answersSaveGate)
+        {
+            try
+            {
+                var tmp = _answersFile + ".tmp";
+                File.WriteAllText(tmp, JsonSerializer.Serialize(_answers.ToDictionary(kv => kv.Key, kv => kv.Value)));
+                File.Move(tmp, _answersFile, overwrite: true);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                _logger.LogWarning(ex, "Could not keep the live breaks in {File}", _answersFile);
+            }
+        }
     }
 
     /// <summary>
@@ -468,7 +561,7 @@ public sealed class LiveScanCoordinator : IDisposable
             {
                 if (_jobs.TryRemove(path, out _))
                 {
-                    var restarts = _restarts.AddOrUpdate(path, 1, (_, count) => count + 1);
+                    var restarts = _restarts.AddOrUpdate(path, new Restarts(1, DateTime.UtcNow), (_, r) => new Restarts(r.Count + 1, DateTime.UtcNow)).Count;
                     LogSelfExit(path, job, restarting: restarts <= MaxRestarts);
                     job.Process.Dispose();
                 }
@@ -488,6 +581,25 @@ public sealed class LiveScanCoordinator : IDisposable
                 _logger.LogWarning("Abandoning stale live Comskip scan for {Path}", path);
                 TryKill(job.Process);
                 job.Process.Dispose();
+            }
+        }
+
+        // What is remembered for recordings no job tracks any more: dropped once the
+        // recording is gone, or MaxJobAge after it last changed (the final result normally
+        // drops it long before, through ForgetLiveBreaks).
+        foreach (var (path, answer) in _answers)
+        {
+            if (!_jobs.ContainsKey(path) && (answer.UpdatedUtc < cutoff || !File.Exists(path)))
+            {
+                ForgetLiveBreaks(path);
+            }
+        }
+
+        foreach (var (path, restarts) in _restarts)
+        {
+            if (!_jobs.ContainsKey(path) && (restarts.LastUtc < cutoff || !File.Exists(path)))
+            {
+                _restarts.TryRemove(path, out _);
             }
         }
     }
@@ -575,9 +687,11 @@ public sealed class LiveScanCoordinator : IDisposable
         public void Dispose() => _gate.Release();
     }
 
-    private sealed record LiveJob(Process Process, string EdlPath, DateTime StartedUtc, OutputTail Log)
-    {
-        /// <summary>The last answer given for this job, so a bad read or a catch-up prefix never shrinks it.</summary>
-        public IReadOnlyList<CommercialBreak>? LastBreaks { get; set; }
-    }
+    private sealed record LiveJob(Process Process, string EdlPath, DateTime StartedUtc, OutputTail Log);
+
+    /// <summary>The last answer for a recording, on Comskip's clock, and when it changed.</summary>
+    private sealed record LiveAnswer(IReadOnlyList<CommercialBreak> Breaks, DateTime UpdatedUtc);
+
+    /// <summary>How often a recording's live job has been started again, and when last.</summary>
+    private readonly record struct Restarts(int Count, DateTime LastUtc);
 }
