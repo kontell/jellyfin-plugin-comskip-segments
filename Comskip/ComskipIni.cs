@@ -49,10 +49,18 @@ public static class ComskipIni
 
     /// <summary><paramref name="text"/> with every setting of <paramref name="key"/> changed to <paramref name="value"/>, or the setting added.</summary>
     public static string With(string text, string key, int value)
+        => With(text, key, value.ToString(System.Globalization.CultureInfo.InvariantCulture));
+
+    /// <summary><paramref name="text"/> with each of <paramref name="keys"/> set, values as given (a channel profile's keys).</summary>
+    public static string With(string text, IEnumerable<(string Key, string Value)> keys)
+        => keys.Aggregate(text, (t, k) => With(t, k.Key, k.Value));
+
+    /// <summary><paramref name="text"/> with every setting of <paramref name="key"/> changed to <paramref name="value"/>, or the setting added.</summary>
+    public static string With(string text, string key, string value)
     {
         var setting = Setting(key);
-        var line = key + "=" + value.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        return setting.IsMatch(text) ? setting.Replace(text, line) : text.TrimEnd() + "\n" + line + "\n";
+        var line = key + "=" + value;
+        return setting.IsMatch(text) ? setting.Replace(text, line.Replace("$", "$$", StringComparison.Ordinal)) : text.TrimEnd() + "\n" + line + "\n";
     }
 
     /// <summary>
@@ -76,5 +84,5 @@ public static class ComskipIni
 
     // "live_tv" must not match "live_tv_retries" or "live_tv_follow", nor "my_live_tv".
     private static Regex Setting(string key) =>
-        new(@"(?<![A-Za-z_])" + Regex.Escape(key) + @"\s*=\s*(?<value>-?\d+)", RegexOptions.CultureInvariant);
+        new(@"(?<![A-Za-z_])" + Regex.Escape(key) + @"\s*=\s*(?<value>[^\s;]*)", RegexOptions.CultureInvariant);
 }

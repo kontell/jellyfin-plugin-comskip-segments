@@ -59,10 +59,11 @@ public sealed class RecordingChannelCache
 
     /// <param name="LeadInSeconds">How long before its program the recording started (0: on time or joined late), from its timer; see <see cref="LeadIn"/>.</param>
     /// <param name="Source">Where the channel came from (null: the timer, for entries written before this was kept).</param>
-    private sealed record Entry(ChannelResolver.ChannelInfo Channel, DateTime CapturedUtc, double? LeadInSeconds = null, string? Source = null);
+    /// <param name="Groups">The channel's groups in the M3U tuner's playlist when the entry was written; null when they could not be read, or for older entries.</param>
+    private sealed record Entry(ChannelResolver.ChannelInfo Channel, DateTime CapturedUtc, double? LeadInSeconds = null, string? Source = null, string[]? Groups = null);
 
     /// <summary>What is known of a recording's channel, for the API.</summary>
-    public sealed record Known(string? ChannelName, string? ChannelNumber, string Source, DateTime CapturedUtc);
+    public sealed record Known(string? ChannelName, string? ChannelNumber, string Source, DateTime CapturedUtc, IReadOnlyList<string>? Groups);
 
     /// <summary>How long before its program the recording at <paramref name="recordingPath"/> started, when its timer was seen.</summary>
     public bool TryGetLeadIn(string recordingPath, out double seconds)
@@ -98,15 +99,30 @@ public sealed class RecordingChannelCache
 
     /// <summary>The recording's channel and where it came from, or null when it is not known.</summary>
     public Known? Describe(string recordingPath)
-        => Find(recordingPath) is { } e ? new Known(e.Channel.Name, e.Channel.Number, e.Source ?? SourceTimer, e.CapturedUtc) : null;
+        => Find(recordingPath) is { } e ? new Known(e.Channel.Name, e.Channel.Number, e.Source ?? SourceTimer, e.CapturedUtc, e.Groups) : null;
+
+    /// <summary>The recording's channel and its playlist groups (null when not read), for choosing its channel profile.</summary>
+    public bool TryGet(string recordingPath, out ChannelResolver.ChannelInfo info, out IReadOnlyList<string>? groups)
+    {
+        if (Find(recordingPath) is { } entry)
+        {
+            info = entry.Channel;
+            groups = entry.Groups;
+            return true;
+        }
+
+        info = default;
+        groups = null;
+        return false;
+    }
 
     /// <summary>Sets the recording's channel by hand, or forgets it when <paramref name="info"/> is null.</summary>
-    public void SetByAdmin(string recordingPath, ChannelResolver.ChannelInfo? info)
+    public void SetByAdmin(string recordingPath, ChannelResolver.ChannelInfo? info, IReadOnlyList<string>? groups = null)
     {
         var key = Normalize(recordingPath);
         if (info is { } channel)
         {
-            _cache[key] = new Entry(channel, DateTime.UtcNow, _cache.TryGetValue(key, out var old) ? old.LeadInSeconds : null, SourceAdmin);
+            _cache[key] = new Entry(channel, DateTime.UtcNow, _cache.TryGetValue(key, out var old) ? old.LeadInSeconds : null, SourceAdmin, groups?.ToArray());
         }
         else
         {
@@ -181,10 +197,10 @@ public sealed class RecordingChannelCache
         }
     }
 
-    public void Set(string recordingPath, ChannelResolver.ChannelInfo info)
+    public void Set(string recordingPath, ChannelResolver.ChannelInfo info, IReadOnlyList<string>? groups = null)
     {
         var key = Normalize(recordingPath);
-        _cache[key] = new Entry(info, DateTime.UtcNow, _cache.TryGetValue(key, out var old) ? old.LeadInSeconds : null, SourceTimer);
+        _cache[key] = new Entry(info, DateTime.UtcNow, _cache.TryGetValue(key, out var old) ? old.LeadInSeconds : null, SourceTimer, groups?.ToArray());
         Persist();
     }
 

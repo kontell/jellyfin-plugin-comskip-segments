@@ -34,15 +34,18 @@ public sealed class LiveRecordingChannelPoller : BackgroundService
     private readonly ILogger<LiveRecordingChannelPoller> _logger;
     private readonly IServiceProvider _serviceProvider;
     private readonly RecordingChannelCache _channelCache;
+    private readonly Profiles.TunerPlaylists _playlists;
 
     public LiveRecordingChannelPoller(
         ILogger<LiveRecordingChannelPoller> logger,
         IServiceProvider serviceProvider,
-        RecordingChannelCache channelCache)
+        RecordingChannelCache channelCache,
+        Profiles.TunerPlaylists playlists)
     {
         _logger = logger;
         _serviceProvider = serviceProvider;
         _channelCache = channelCache;
+        _playlists = playlists;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -90,12 +93,15 @@ public sealed class LiveRecordingChannelPoller : BackgroundService
             var channel = new ChannelResolver.ChannelInfo(rec.ChannelName, rec.ChannelNumber);
             if (!_channelCache.TryGet(rec.Path, out _))
             {
-                _channelCache.Set(rec.Path, channel);
+                // Its groups in the M3U tuner's playlist, for channel profiles that go by group.
+                var groups = await _playlists.GroupsAsync(rec.ChannelName, cancellationToken).ConfigureAwait(false);
+                _channelCache.Set(rec.Path, channel, groups);
                 _logger.LogInformation(
-                    "Captured channel for in-progress recording {Path}: {Name} ({Number})",
+                    "Captured channel for in-progress recording {Path}: {Name} ({Number}), playlist groups {Groups}",
                     rec.Path,
                     rec.ChannelName,
-                    rec.ChannelNumber);
+                    rec.ChannelNumber,
+                    groups is null ? "not known" : string.Join("; ", groups));
             }
 
             if (!_channelCache.TryGetLeadIn(rec.Path, out _) && LeadInOf(rec) is { } leadIn)

@@ -87,6 +87,13 @@ public class PluginConfiguration : BasePluginConfiguration
     public int StalledRecordingTimeoutMinutes { get; set; } = 20;
 
     /// <summary>
+    /// Channel profiles: Comskip settings for the recordings of the channels, or playlist groups,
+    /// each lists. The first that matches a recording's channel applies. See
+    /// <see cref="Profiles.ChannelProfiles"/>.
+    /// </summary>
+    public ChannelProfile[] ChannelProfiles { get; set; } = System.Array.Empty<ChannelProfile>();
+
+    /// <summary>
     /// With live scans on, store the breaks the live Comskip has found so far as Jellyfin
     /// Commercial segments while the recording is still being written, so a client that
     /// reads Jellyfin's own segments can skip them before the recording finishes. The

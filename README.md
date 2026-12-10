@@ -235,6 +235,31 @@ preferences — this plugin only supplies the segments.
   cut and no black. Recordings with their start trimmed or their program start
   marked are left alone. Setting: *Mark the minute a recording starts early* (on).
 
+### Channel profiles
+
+Channels differ: where the logo sits, what the provider burns into the picture, whether a live
+scan is worth its cost. Settings → **Channel profiles** changes the settings for the recordings of
+the channels a profile lists, by name or by their groups in the M3U tuner's playlist. The page
+shows one profile at a time: choose it from the list, or *New profile…* to add one; the arrows
+move it up or down, and the order is the order profiles are tried in. The first that matches a
+recording's channel applies; a recording no profile matches, or whose channel isn't known, runs
+with the general settings.
+
+- **Channels:** names as Jellyfin shows them, separated by semicolons or lines. Case and accents
+  are ignored, so `Télé One` also matches `Tele One`, and `*` matches any text, as in `Sports*`.
+- **Playlist groups:** a channel's `group-title` in the M3U tuner's playlist, split at semicolons
+  as Kodi's IPTV Simple client reads it, so `group-title="Sport;Football"` puts it in `Sport` and
+  in `Football`. The groups are noted when a recording starts; older recordings go by the name.
+- **Comskip ini keys:** `key=value` pairs laid over the comskip.ini for these channels. The keys
+  the plugin sets for every scan (`live_tv`, `output_edl` and the live-scan keys) win, and
+  **Test paths** lists any a profile sets, and any profile that lists no channels or groups.
+- **Scan these channels while they record:** off, they get only the scan after the recording.
+
+Two keys that have mattered: `ticker_tape_percentage=0` for a news channel whose logo sits at the
+bottom of the picture, and keeping `ticker_tape_percentage` up for IPTV sports feeds whose
+provider watermark sits in a bottom corner and stays on through the adverts.
+`GET /ComskipSegments/Recording/{itemId}` shows a recording's channel, its groups and its profile.
+
 ### Manual re-detect / clearing a bad result
 
 The config page's "Manual re-detect" section (item ID + buttons) covers three cases for

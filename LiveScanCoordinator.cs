@@ -111,6 +111,7 @@ public sealed class LiveScanCoordinator : IDisposable
 
     private readonly ILogger<LiveScanCoordinator> _logger;
     private readonly IServiceProvider _serviceProvider;
+    private readonly Profiles.ProfileSelector _profiles;
     private readonly ConcurrentDictionary<string, LiveJob> _jobs = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, Restarts> _restarts = new(StringComparer.OrdinalIgnoreCase);
 
@@ -129,8 +130,9 @@ public sealed class LiveScanCoordinator : IDisposable
     private readonly SemaphoreSlim _publishGate = new(1, 1);
     private bool _disposed;
 
-    public LiveScanCoordinator(ILogger<LiveScanCoordinator> logger, IApplicationPaths applicationPaths, IServiceProvider serviceProvider)
+    public LiveScanCoordinator(ILogger<LiveScanCoordinator> logger, IApplicationPaths applicationPaths, IServiceProvider serviceProvider, Profiles.ProfileSelector profiles)
     {
+        _profiles = profiles;
         _logger = logger;
         _serviceProvider = serviceProvider;
         try
@@ -192,7 +194,7 @@ public sealed class LiveScanCoordinator : IDisposable
                 File.Delete(leftover);
             }
 
-            iniPath = LiveIni(iniPath, Path.Combine(workDir, baseName + LiveIniSuffix));
+            iniPath = LiveIni(iniPath, Path.Combine(workDir, baseName + LiveIniSuffix), _profiles.KeysFor(mediaPath));
 
             var psi = new ProcessStartInfo
             {
@@ -480,12 +482,13 @@ public sealed class LiveScanCoordinator : IDisposable
     /// copy, so a Comskip that honours live_master_interval does not fork passes nobody reads
     /// during a full scan.
     /// </summary>
-    private string LiveIni(string iniPath, string liveIniPath)
+    private string LiveIni(string iniPath, string liveIniPath, IReadOnlyList<(string Key, string Value)> profileKeys)
     {
         try
         {
+            // The channel profile's keys over the configured ini, then the run-mode keys, which win.
             var cfg = Plugin.Instance?.Configuration ?? new Configuration.PluginConfiguration();
-            File.WriteAllText(liveIniPath, ComskipIni.With(File.ReadAllText(iniPath), ComskipIni.LiveKeys(cfg)));
+            File.WriteAllText(liveIniPath, ComskipIni.With(ComskipIni.With(File.ReadAllText(iniPath), profileKeys), ComskipIni.LiveKeys(cfg)));
             return liveIniPath;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

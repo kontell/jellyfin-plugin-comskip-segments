@@ -35,7 +35,13 @@ public sealed class ComskipRunner
 {
     private readonly ILogger<ComskipRunner> _logger;
 
-    public ComskipRunner(ILogger<ComskipRunner> logger) => _logger = logger;
+    private readonly Profiles.ProfileSelector _profiles;
+
+    public ComskipRunner(ILogger<ComskipRunner> logger, Profiles.ProfileSelector profiles)
+    {
+        _logger = logger;
+        _profiles = profiles;
+    }
 
     public async Task<ComskipRunResult> RunAsync(
         string comskipPath,
@@ -58,7 +64,7 @@ public sealed class ComskipRunner
         Directory.CreateDirectory(workDir);
         ClearOldOutput(workDir, mediaPath, _logger);
         var configuredIni = iniPath;
-        iniPath = FinishedFileIni(iniPath, workDir, _logger, wantPieces);
+        iniPath = FinishedFileIni(iniPath, workDir, _logger, wantPieces, _profiles.KeysFor(mediaPath));
 
         var psi = new ProcessStartInfo
         {
@@ -201,12 +207,13 @@ public sealed class ComskipRunner
     /// 2026-11-01). Without it the .edl and .txt came out byte for byte the same, a minute sooner.
     /// Falls back to the configured ini if the copy can't be made.
     /// </summary>
-    internal static string FinishedFileIni(string iniPath, string workDir, ILogger logger, bool verbose = false)
+    internal static string FinishedFileIni(string iniPath, string workDir, ILogger logger, bool verbose = false, IReadOnlyList<(string Key, string Value)>? profileKeys = null)
     {
         try
         {
             var text = File.ReadAllText(iniPath);
-            var finished = ComskipIni.With(text, ComskipIni.FinishedKeys);
+            // The channel profile's keys over the configured ini, then the run-mode keys, which win.
+            var finished = ComskipIni.With(ComskipIni.With(text, profileKeys ?? Array.Empty<(string, string)>()), ComskipIni.FinishedKeys);
             if (verbose && !VerboseSetting.Matches(finished).Any(m => m.Groups[1].Value != "0"))
             {
                 // Comskip's piece list is only written to its log with verbose on.
@@ -220,7 +227,11 @@ public sealed class ComskipRunner
                 return iniPath; // nothing to change
             }
 
-            var target = Path.Combine(workDir, verbose ? "comskip-finished-files-pieces.ini" : "comskip-finished-files.ini");
+            // One copy per set of profile keys, so scans of different channels never share one.
+            var profileTag = profileKeys is { Count: > 0 }
+                ? "-" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(string.Join(";", profileKeys.Select(k => k.Key + "=" + k.Value)))))[..8].ToLowerInvariant()
+                : string.Empty;
+            var target = Path.Combine(workDir, "comskip-finished-files" + (verbose ? "-pieces" : string.Empty) + profileTag + ".ini");
             if (!File.Exists(target) || File.ReadAllText(target) != finished)
             {
                 File.WriteAllText(target, finished);

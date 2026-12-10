@@ -20,6 +20,8 @@ public sealed class PluginServiceRegistrator : IPluginServiceRegistrator
     {
         serviceCollection.AddSingleton<DetectionStore>();
         serviceCollection.AddSingleton<RecordingChannelCache>();
+        serviceCollection.AddSingleton<Profiles.TunerPlaylists>();
+        serviceCollection.AddSingleton<Profiles.ProfileSelector>();
         serviceCollection.AddHostedService<LiveRecordingChannelPoller>();
         serviceCollection.AddSingleton<ComskipRunner>();
         serviceCollection.AddSingleton<ComskipInstaller>();

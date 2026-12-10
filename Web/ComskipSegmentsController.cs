@@ -38,6 +38,8 @@ public sealed class ComskipSegmentsController : ControllerBase
     private readonly Comskip.ComskipInstaller _installer;
     private readonly WebOverlayPatcher _overlay;
     private readonly RecordingChannelCache _channels;
+    private readonly Profiles.ProfileSelector _profiles;
+    private readonly Profiles.TunerPlaylists _playlists;
 
     public ComskipSegmentsController(
         ILogger<ComskipSegmentsController> logger,
@@ -47,9 +49,13 @@ public sealed class ComskipSegmentsController : ControllerBase
         IServiceProvider serviceProvider,
         Comskip.ComskipInstaller installer,
         WebOverlayPatcher overlay,
-        RecordingChannelCache channels)
+        RecordingChannelCache channels,
+        Profiles.ProfileSelector profiles,
+        Profiles.TunerPlaylists playlists)
     {
         _channels = channels;
+        _profiles = profiles;
+        _playlists = playlists;
         _installer = installer;
         _overlay = overlay;
         _logger = logger;
@@ -63,7 +69,8 @@ public sealed class ComskipSegmentsController : ControllerBase
 
     public sealed record CheckResult(bool Ok, string Message);
 
-    public sealed record ValidateResponse(CheckResult Binary, CheckResult Ini, CheckResult WorkDir);
+    /// <param name="Profiles">What is wrong with the saved channel profiles; null when there are none.</param>
+    public sealed record ValidateResponse(CheckResult Binary, CheckResult Ini, CheckResult WorkDir, CheckResult? Profiles = null);
 
     public sealed record DetectResponse(bool Queued, string Message);
 
@@ -77,7 +84,8 @@ public sealed class ComskipSegmentsController : ControllerBase
         return Ok(new ValidateResponse(
             CheckBinary(request.ComskipPath?.Trim()),
             CheckIni(request.ComskipIniPath?.Trim()),
-            CheckWritableDirectory(request.WorkDirectory?.Trim())));
+            CheckWritableDirectory(request.WorkDirectory?.Trim()),
+            CheckProfiles()));
     }
 
     /// <summary>
@@ -86,7 +94,9 @@ public sealed class ComskipSegmentsController : ControllerBase
     /// </summary>
     /// <summary>A recording's channel, as the channel lists see it, and where it came from.</summary>
     /// <param name="Source">"timer" (seen while it recorded), "nfo" (named in the video's nfo) or "admin"; null when the channel is not known.</param>
-    public sealed record RecordingChannelInfo(string Path, string? ChannelName, string? ChannelNumber, string? Source, DateTime? CapturedUtc);
+    /// <param name="Groups">The channel's groups in the M3U tuner's playlist when they were noted; null when not known.</param>
+    /// <param name="Profile">The channel profile the recording's scans use; null when none applies.</param>
+    public sealed record RecordingChannelInfo(string Path, string? ChannelName, string? ChannelNumber, string? Source, DateTime? CapturedUtc, IReadOnlyList<string>? Groups = null, string? Profile = null);
 
     /// <summary>The body of <see cref="SetRecordingChannel"/>: an empty ChannelName forgets the channel.</summary>
     public sealed record RecordingChannelRequest(string? ChannelName, string? ChannelNumber);
@@ -101,13 +111,14 @@ public sealed class ComskipSegmentsController : ControllerBase
         }
 
         var known = _channels.Describe(path);
-        return Ok(new RecordingChannelInfo(path, known?.ChannelName, known?.ChannelNumber, known?.Source, known?.CapturedUtc));
+        var profile = _profiles.For(path);
+        return Ok(new RecordingChannelInfo(path, known?.ChannelName, known?.ChannelNumber, known?.Source, known?.CapturedUtc, known?.Groups, profile?.Name));
     }
 
     /// <summary>Sets a recording's channel by hand (say, for one made before its channel was kept), or forgets it.</summary>
     [HttpPost("Recording/{itemId}/Channel")]
     [Authorize(Policy = Policies.RequiresElevation)]
-    public ActionResult<RecordingChannelInfo> SetRecordingChannel([FromRoute] Guid itemId, [FromBody] RecordingChannelRequest request)
+    public async Task<ActionResult<RecordingChannelInfo>> SetRecordingChannel([FromRoute] Guid itemId, [FromBody] RecordingChannelRequest request, CancellationToken cancellationToken)
     {
         if (_libraryManager.GetItemById(itemId) is not { Path: { Length: > 0 } path })
         {
@@ -116,9 +127,11 @@ public sealed class ComskipSegmentsController : ControllerBase
 
         var name = request.ChannelName?.Trim();
         var number = request.ChannelNumber?.Trim();
+        // The channel's playlist groups are read again, for profiles that go by group.
+        var groups = string.IsNullOrEmpty(name) ? null : await _playlists.GroupsAsync(name, cancellationToken).ConfigureAwait(false);
         _channels.SetByAdmin(path, string.IsNullOrEmpty(name)
             ? null
-            : new ChannelResolver.ChannelInfo(name, string.IsNullOrEmpty(number) ? null : number));
+            : new ChannelResolver.ChannelInfo(name, string.IsNullOrEmpty(number) ? null : number), groups);
         _logger.LogInformation("Channel of {Path} set by hand to {Channel}", path, string.IsNullOrEmpty(name) ? "(forgotten)" : name);
         return RecordingChannel(itemId);
     }
@@ -428,6 +441,20 @@ public sealed class ComskipSegmentsController : ControllerBase
         {
             return readable;
         }
+    }
+
+    /// <summary>The saved channel profiles' problems (<see cref="Profiles.ChannelProfiles.Check"/>), or null when there are no profiles.</summary>
+    private static CheckResult? CheckProfiles()
+    {
+        var profiles = Plugin.Instance?.Configuration.ChannelProfiles;
+        if (profiles is not { Length: > 0 })
+        {
+            return null;
+        }
+
+        var problems = Profiles.ChannelProfiles.Check(profiles);
+        var count = profiles.Length == 1 ? "1 profile" : profiles.Length + " profiles";
+        return problems.Count == 0 ? new CheckResult(true, count) : new CheckResult(false, count + "; " + string.Join("; ", problems));
     }
 
     private static CheckResult CheckReadableFile(string? path)

@@ -37,14 +37,17 @@ public sealed class LiveScanStarter : BackgroundService
     private readonly ILogger<LiveScanStarter> _logger;
     private readonly IServiceProvider _serviceProvider;
     private readonly LiveScanCoordinator _coordinator;
+    private readonly Profiles.TunerPlaylists _playlists;
 
     public LiveScanStarter(
         ILogger<LiveScanStarter> logger,
         IServiceProvider serviceProvider,
-        LiveScanCoordinator coordinator)
+        LiveScanCoordinator coordinator,
+        Profiles.TunerPlaylists playlists)
     {
         _logger = logger;
         _serviceProvider = serviceProvider;
+        _playlists = playlists;
         _coordinator = coordinator;
     }
 
@@ -115,6 +118,13 @@ public sealed class LiveScanStarter : BackgroundService
                     rec.Path, rec.Name, rec.ChannelName, rec.ChannelNumber, cfg, out var reason))
             {
                 _logger.LogDebug("Live scan skipped for {Path}: {Reason}", rec.Path, reason);
+                continue;
+            }
+
+            if (cfg.ChannelProfiles is { Length: > 0 } profiles
+                && Profiles.ChannelProfiles.Match(profiles, rec.ChannelName, await _playlists.GroupsAsync(rec.ChannelName, cancellationToken).ConfigureAwait(false)) is { LiveScan: false } profile)
+            {
+                _logger.LogDebug("Live scan skipped for {Path}: channel profile {Profile} scans only after the recording", rec.Path, profile.Name);
                 continue;
             }
 

@@ -171,6 +171,47 @@
                 </div>
 
                 <div class="verticalSection">
+                    <h2>Channel profiles</h2>
+                    <div class="fieldDescription" style="margin-bottom:1em;">Comskip settings for the recordings of some channels: where the logo sits, what the provider burns into the picture, whether a live scan is worth its cost. The first profile that lists a recording's channel, or one of its groups in the M3U tuner's playlist, applies; the order of the list is the order they are tried in. A recording no profile lists, or whose channel isn't known, runs with the settings above. The channel lists decide whether a channel is scanned at all; a profile decides how.</div>
+
+                    <div style="display:flex;gap:0.5em;align-items:center;">
+                        <div class="selectContainer" style="flex:1;margin-bottom:0;">
+                            <label class="selectLabel" for="ProfileList">Profile</label>
+                            <select is="emby-select" id="ProfileList" class="emby-select-withcolor emby-select"></select>
+                        </div>
+                        <button is="emby-button" type="button" id="ProfileUp" class="raised" title="Try it earlier">&#9650;</button>
+                        <button is="emby-button" type="button" id="ProfileDown" class="raised" title="Try it later">&#9660;</button>
+                        <button is="emby-button" type="button" id="ProfileDelete" class="raised" title="Delete this profile">Delete</button>
+                    </div>
+
+                    <div id="ProfileFields" style="margin-top:1em;">
+                        <div class="inputContainer">
+                            <label class="inputLabel inputLabelUnfocused" for="ProfileName">Name</label>
+                            <input id="ProfileName" type="text" is="emby-input" />
+                        </div>
+                        <div class="inputContainer">
+                            <label class="inputLabel inputLabelUnfocused" for="ProfileChannels">Channels</label>
+                            <textarea id="ProfileChannels" rows="2" class="emby-input"></textarea>
+                            <div class="fieldDescription">Channel names as Jellyfin shows them, separated by semicolons or lines. Case and accents are ignored, so <code>Télé One</code> also matches <code>Tele One</code>, and <code>*</code> matches any text, as in <code>Sports*</code>.</div>
+                        </div>
+                        <div class="inputContainer">
+                            <label class="inputLabel inputLabelUnfocused" for="ProfileGroups">Playlist groups</label>
+                            <textarea id="ProfileGroups" rows="2" class="emby-input"></textarea>
+                            <div class="fieldDescription">Groups from the M3U tuner's playlist, matched as channel names are. A channel's groups are its <code>group-title</code> split at semicolons, so <code>group-title="Sport;Football"</code> puts it in <code>Sport</code> and in <code>Football</code>. They are noted when a recording starts; older recordings go by the channel name alone.</div>
+                        </div>
+                        <div class="inputContainer">
+                            <label class="inputLabel inputLabelUnfocused" for="ProfileIniKeys">Comskip ini keys</label>
+                            <textarea id="ProfileIniKeys" rows="3" class="emby-input"></textarea>
+                            <div class="fieldDescription"><code>key=value</code> pairs, separated by semicolons or lines, laid over the comskip.ini for these channels; a line starting with <code>#</code> is a comment. The keys the plugin sets for every scan (<code>live_tv</code>, <code>output_edl</code> and the live-scan keys) win; Test paths lists any a profile sets. For example <code>ticker_tape_percentage=0</code> for a channel whose logo sits at the bottom of the picture.</div>
+                        </div>
+                        <label class="checkboxContainer">
+                            <input id="ProfileLiveScan" type="checkbox" is="emby-checkbox" />
+                            <span>Scan these channels while they record (when live scanning is on)</span>
+                        </label>
+                    </div>
+                </div>
+
+                <div class="verticalSection">
                     <h2>Manual re-detect</h2>
                     <div class="fieldDescription" style="margin-bottom:1em;">Run (or force re-run) detection for one item by ID. Find the ID in the item's URL in Jellyfin web (the <code>id=</code> query parameter on its details page). A forced run ignores the show/channel filters and any existing result, and clears currently-published segments before it starts.</div>
 
@@ -585,6 +626,92 @@
                 }).catch(function () { box.textContent = "Couldn't load the users."; });
             }
 
+            // Channel profiles: edited one at a time; the list is saved with the rest of the page.
+            var profiles = [];
+            var profileIndex = -1;
+
+            function profileLabel(p, i) {
+                return (p.Name && p.Name.trim()) ? p.Name.trim() : "Profile " + (i + 1);
+            }
+
+            function renderProfiles(page) {
+                var list = page.querySelector("#ProfileList");
+                list.innerHTML = "";
+                profiles.forEach(function (p, i) {
+                    var o = document.createElement("option");
+                    o.value = String(i);
+                    o.textContent = profileLabel(p, i);
+                    list.appendChild(o);
+                });
+                var add = document.createElement("option");
+                add.value = "new";
+                add.textContent = "New profile…";
+                list.appendChild(add);
+                list.value = profileIndex >= 0 ? String(profileIndex) : "new";
+                var p = profileIndex >= 0 ? profiles[profileIndex] : null;
+                page.querySelector("#ProfileFields").style.display = p ? "" : "none";
+                ["#ProfileUp", "#ProfileDown", "#ProfileDelete"].forEach(function (id) { page.querySelector(id).disabled = !p; });
+                if (p) {
+                    page.querySelector("#ProfileName").value = p.Name || "";
+                    page.querySelector("#ProfileChannels").value = p.Channels || "";
+                    page.querySelector("#ProfileGroups").value = p.Groups || "";
+                    page.querySelector("#ProfileIniKeys").value = p.IniKeys || "";
+                    page.querySelector("#ProfileLiveScan").checked = p.LiveScan !== false;
+                }
+            }
+
+            function wireProfiles(page) {
+                if (page.dataset.profilesWired) {
+                    return;
+                }
+                page.dataset.profilesWired = "1";
+                var field = function (id, key, prop) {
+                    page.querySelector(id).addEventListener(prop === "checked" ? "change" : "input", function () {
+                        if (profileIndex < 0) {
+                            return;
+                        }
+                        profiles[profileIndex][key] = this[prop];
+                        if (key === "Name") {
+                            page.querySelector("#ProfileList").options[profileIndex].textContent = profileLabel(profiles[profileIndex], profileIndex);
+                        }
+                    });
+                };
+                field("#ProfileName", "Name", "value");
+                field("#ProfileChannels", "Channels", "value");
+                field("#ProfileGroups", "Groups", "value");
+                field("#ProfileIniKeys", "IniKeys", "value");
+                field("#ProfileLiveScan", "LiveScan", "checked");
+                page.querySelector("#ProfileList").addEventListener("change", function () {
+                    if (this.value === "new") {
+                        profiles.push({ Name: "", Channels: "", Groups: "", IniKeys: "", LiveScan: true });
+                        profileIndex = profiles.length - 1;
+                    } else {
+                        profileIndex = parseInt(this.value, 10);
+                    }
+                    renderProfiles(page);
+                });
+                var move = function (by) {
+                    var to = profileIndex + by;
+                    if (profileIndex < 0 || to < 0 || to >= profiles.length) {
+                        return;
+                    }
+                    var p = profiles.splice(profileIndex, 1)[0];
+                    profiles.splice(to, 0, p);
+                    profileIndex = to;
+                    renderProfiles(page);
+                };
+                page.querySelector("#ProfileUp").addEventListener("click", function () { move(-1); });
+                page.querySelector("#ProfileDown").addEventListener("click", function () { move(1); });
+                page.querySelector("#ProfileDelete").addEventListener("click", function () {
+                    if (profileIndex < 0) {
+                        return;
+                    }
+                    profiles.splice(profileIndex, 1);
+                    profileIndex = Math.min(profileIndex, profiles.length - 1);
+                    renderProfiles(page);
+                });
+            }
+
             function load(page, config) {
                 page.querySelector("#ComskipPath").value = config.ComskipPath || "";
                 page.querySelector("#ComskipIniPath").value = config.ComskipIniPath || "";
@@ -604,6 +731,12 @@
                 page.querySelector("#SeriesBlockList").value = config.SeriesBlockList || "";
                 page.querySelector("#ChannelAllowList").value = config.ChannelAllowList || "";
                 page.querySelector("#ChannelBlockList").value = config.ChannelBlockList || "";
+                profiles = (config.ChannelProfiles || []).map(function (p) {
+                    return { Name: p.Name || "", Channels: p.Channels || "", Groups: p.Groups || "", IniKeys: p.IniKeys || "", LiveScan: p.LiveScan !== false };
+                });
+                profileIndex = profiles.length ? 0 : -1;
+                wireProfiles(page);
+                renderProfiles(page);
                 page.querySelector("#ScanPaths").value = config.ScanPaths || "";
                 page.querySelector("#MaxConcurrentJobs").value = config.MaxConcurrentJobs || 1;
                 page.querySelector("#PerFileTimeoutMinutes").value = config.PerFileTimeoutMinutes || 30;
@@ -796,7 +929,8 @@
                     out.textContent =
                         "Binary:   " + mark(r.Binary) + "\n" +
                         "Ini:      " + mark(r.Ini) + "\n" +
-                        "Work dir: " + mark(r.WorkDir);
+                        "Work dir: " + mark(r.WorkDir) +
+                        (r.Profiles ? "\nProfiles: " + mark(r.Profiles) : "");
                 }).catch(function () {
                     out.textContent = "Validation request failed.";
                 });
@@ -1035,6 +1169,9 @@
                         config.SeriesBlockList = page.querySelector("#SeriesBlockList").value;
                         config.ChannelAllowList = page.querySelector("#ChannelAllowList").value;
                         config.ChannelBlockList = page.querySelector("#ChannelBlockList").value;
+                        config.ChannelProfiles = profiles.filter(function (p) {
+                            return (p.Name + p.Channels + p.Groups + p.IniKeys).trim() !== "" || p.LiveScan === false;
+                        });
                         config.ScanPaths = page.querySelector("#ScanPaths").value;
                         config.MaxConcurrentJobs = parseInt(page.querySelector("#MaxConcurrentJobs").value, 10) || 1;
                         config.PerFileTimeoutMinutes = parseInt(page.querySelector("#PerFileTimeoutMinutes").value, 10) || 30;
