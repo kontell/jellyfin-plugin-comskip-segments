@@ -97,6 +97,13 @@ public sealed class LiveScanCoordinator : IDisposable
     private const int ConfirmPasses = 2;
 
     /// <summary>
+    /// How many of the latest passes' ends a break's end is the least of (see
+    /// <see cref="LiveBreakTracker"/>): a viewer close to live gets fewer skips of a break still
+    /// on air, and none loses the programme after one.
+    /// </summary>
+    private const int ConfirmEndPasses = 3;
+
+    /// <summary>
     /// Shortest break answered from the periodic analysis. The final pass applies the
     /// ini's min_commercialbreak; a pass over a growing file can report shorter ones (a
     /// 7.8 s "break" at the very start of a recording, seen live, that the final pass
@@ -314,7 +321,7 @@ public sealed class LiveScanCoordinator : IDisposable
             {
                 if (job.Tracker is null)
                 {
-                    job.Tracker = new LiveBreakTracker(ConfirmPasses, MinPeriodicBreakSeconds);
+                    job.Tracker = new LiveBreakTracker(ConfirmPasses, MinPeriodicBreakSeconds, ConfirmEndPasses);
                     if (known is { Periodic: true })
                     {
                         // Started again after a restart: carry on from what the analyses had
