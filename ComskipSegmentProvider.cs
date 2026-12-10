@@ -129,8 +129,10 @@ public sealed class ComskipSegmentProvider : IMediaSegmentProvider
     {
         // A recording a live scan has been tailing: its breaks so far, until a finished
         // result exists (that one is the store's), so the rows stay through the gap between
-        // the live job's end and the final scan.
-        if (!_store.IsCompleted(itemId)
+        // the live job's end and the final scan. Only while the live-segments setting is on.
+        var cfg = Plugin.Instance?.Configuration;
+        if (cfg is { EnableLiveScanStart: true, PublishLiveSegments: true }
+            && !_store.IsCompleted(itemId)
             && _libraryManager.GetItemById(itemId) is BaseItem recording
             && recording.Path is { } recordingPath
             && await _live.GetLiveBreaksAsync(recordingPath, cancellationToken).ConfigureAwait(false) is { } liveBreaks)
