@@ -184,23 +184,9 @@ public sealed class BadgeController : ControllerBase
         }
 
         var segments = new List<LiveSegment>();
+        // Padded and on the file's clock already, as the provider stores them.
         if (await _live.GetLiveBreaksAsync(path, ct).ConfigureAwait(false) is { } breaks)
         {
-            try
-            {
-                var cfg = Plugin.Instance?.Configuration ?? new PluginConfiguration();
-                var ffprobe = _serviceProvider.GetService<MediaBrowser.Controller.MediaEncoding.IMediaEncoder>()?.ProbePath;
-                if (cfg.AlignComskipClock && breaks.Count > 0 && !string.IsNullOrEmpty(ffprobe))
-                {
-                    // Comskip's clock starts at the first decodable picture (see ComskipClock).
-                    breaks = ComskipClock.Shift(breaks, await ComskipClock.LiveOffsetAsync(ffprobe, path, ct).ConfigureAwait(false));
-                }
-            }
-            catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException)
-            {
-                // The offset could not be read this time; the next poll tries again.
-            }
-
             segments.AddRange(breaks.Select(b => new LiveSegment("Commercial", b.StartTicks, b.EndTicks)));
         }
 

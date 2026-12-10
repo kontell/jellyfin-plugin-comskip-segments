@@ -9,6 +9,8 @@ using System.Text.Json;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.ComskipSegments.Comskip;
 using MediaBrowser.Common.Configuration;
+using MediaBrowser.Controller.MediaEncoding;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
 namespace Jellyfin.Plugin.ComskipSegments.Detection;
@@ -72,6 +74,7 @@ public sealed class LiveScanCoordinator : IDisposable
     private const double MinHarvestProgress = 0.97;
 
     private readonly ILogger<LiveScanCoordinator> _logger;
+    private readonly IServiceProvider _serviceProvider;
     private readonly ConcurrentDictionary<string, LiveJob> _jobs = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, Restarts> _restarts = new(StringComparer.OrdinalIgnoreCase);
 
@@ -90,9 +93,10 @@ public sealed class LiveScanCoordinator : IDisposable
     private readonly SemaphoreSlim _publishGate = new(1, 1);
     private bool _disposed;
 
-    public LiveScanCoordinator(ILogger<LiveScanCoordinator> logger, IApplicationPaths applicationPaths)
+    public LiveScanCoordinator(ILogger<LiveScanCoordinator> logger, IApplicationPaths applicationPaths, IServiceProvider serviceProvider)
     {
         _logger = logger;
+        _serviceProvider = serviceProvider;
         try
         {
             _answersFile = Path.Combine(PluginDataFolder.Get(applicationPaths, logger), "live-breaks.json");
@@ -199,7 +203,8 @@ public sealed class LiveScanCoordinator : IDisposable
 
     /// <summary>
     /// The commercial breaks found so far in the recording at <paramref name="mediaPath"/>,
-    /// in order and padded. A tracked job answers from its live list. A read that caught Comskip
+    /// in order, padded and on the file's clock (<see cref="ComskipClock"/>), as the final
+    /// result will be. A tracked job answers from its live list. A read that caught Comskip
     /// mid-rewrite, or an empty one after a list that had breaks, gives the previous answer;
     /// while a restarted process is still catching up, breaks it has not reached yet are kept
     /// from the previous answer, also across a server restart. A job that has finished with
@@ -208,8 +213,11 @@ public sealed class LiveScanCoordinator : IDisposable
     /// server restart, or between the harvest and the final result) the previous answer
     /// stands until <see cref="ForgetLiveBreaks"/>. Null when nothing is known.
     /// </summary>
-    public Task<IReadOnlyList<CommercialBreak>?> GetLiveBreaksAsync(string mediaPath, CancellationToken cancellationToken)
-        => Task.FromResult(Answer(mediaPath));
+    public async Task<IReadOnlyList<CommercialBreak>?> GetLiveBreaksAsync(string mediaPath, CancellationToken cancellationToken)
+    {
+        var raw = Answer(mediaPath);
+        return raw is null ? null : await OnFileClockAsync(raw, mediaPath, cancellationToken).ConfigureAwait(false);
+    }
 
     /// <summary>
     /// Drop what is remembered of a recording's live breaks: its final result is stored, or
@@ -225,7 +233,7 @@ public sealed class LiveScanCoordinator : IDisposable
         }
     }
 
-    /// <summary>The current answer (see <see cref="GetLiveBreaksAsync"/>).</summary>
+    /// <summary>The current answer on Comskip's clock (see <see cref="GetLiveBreaksAsync"/>).</summary>
     private IReadOnlyList<CommercialBreak>? Answer(string mediaPath)
     {
         var key = Normalize(mediaPath);
@@ -278,6 +286,27 @@ public sealed class LiveScanCoordinator : IDisposable
         }
 
         return result;
+    }
+
+    /// <summary>Comskip's times moved onto the file's clock, as the final scan's are.</summary>
+    private async Task<IReadOnlyList<CommercialBreak>> OnFileClockAsync(IReadOnlyList<CommercialBreak> breaks, string mediaPath, CancellationToken cancellationToken)
+    {
+        if (breaks.Count == 0
+            || Plugin.Instance?.Configuration.AlignComskipClock == false
+            || _serviceProvider.GetService<IMediaEncoder>()?.ProbePath is not { Length: > 0 } ffprobe)
+        {
+            return breaks;
+        }
+
+        try
+        {
+            return ComskipClock.Shift(breaks, await ComskipClock.LiveOffsetAsync(ffprobe, mediaPath, cancellationToken).ConfigureAwait(false));
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogDebug(ex, "Could not read where the first picture of {Path} is; its live breaks are on Comskip's clock for now", mediaPath);
+            return breaks;
+        }
     }
 
     private void LoadAnswers()
