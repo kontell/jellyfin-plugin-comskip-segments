@@ -24,6 +24,7 @@ public sealed class LiveBreakTracker
     private const long StartToleranceTicks = (long)(1.5 * TimeSpan.TicksPerSecond);
 
     private readonly int _confirmPasses;
+    private readonly int _confirmEndPasses;
     private readonly long _minTicks;
     private List<Candidate> _candidates = new();
 
@@ -31,9 +32,17 @@ public sealed class LiveBreakTracker
     /// <param name="minSeconds">Shortest break stored. The final pass applies the ini's
     /// min_commercialbreak; a pass over a growing file can report shorter ones (a 7.8 s
     /// "break" at the very start of a recording, seen live, that the final pass dropped).</param>
-    public LiveBreakTracker(int confirmPasses, double minSeconds)
+    /// <param name="confirmEndPasses">
+    /// How many of the latest passes' ends a break's end is the least of. While a break is on
+    /// air each pass puts its end at the edge of what it has read, and once the programme is
+    /// back the end can run past it for a pass or two before the analysis settles (up to 75 s
+    /// on the rig, at 1×): an end that later passes must reach too is never past the real one
+    /// there. An end that moves earlier applies at once.
+    /// </param>
+    public LiveBreakTracker(int confirmPasses, double minSeconds, int confirmEndPasses = 1)
     {
         _confirmPasses = Math.Max(1, confirmPasses);
+        _confirmEndPasses = Math.Max(1, confirmEndPasses);
         _minTicks = (long)(Math.Max(0, minSeconds) * TimeSpan.TicksPerSecond);
     }
 
@@ -55,7 +64,7 @@ public sealed class LiveBreakTracker
     {
         _candidates = confirmed
             .OrderBy(b => b.StartTicks)
-            .Select(b => new Candidate(b.StartTicks, b.EndTicks, _confirmPasses, 0))
+            .Select(b => new Candidate(b.StartTicks, new[] { b.EndTicks }, _confirmPasses, 0))
             .ToList();
         Confirmed = _candidates
             .Where(c => c.EndTicks - c.StartTicks >= _minTicks)
@@ -85,8 +94,8 @@ public sealed class LiveBreakTracker
             }
 
             next.Add(previous is null
-                ? new Candidate(b.StartTicks, b.EndTicks, 1, 0)
-                : new Candidate(b.StartTicks, b.EndTicks, previous.Seen + 1, 0));
+                ? new Candidate(b.StartTicks, new[] { b.EndTicks }, 1, 0)
+                : new Candidate(b.StartTicks, previous.Ends.Append(b.EndTicks).TakeLast(_confirmEndPasses).ToArray(), previous.Seen + 1, 0));
         }
 
         // A confirmed break the pass stopped reporting lingers, unchanged, until it has
@@ -119,5 +128,10 @@ public sealed class LiveBreakTracker
         return changed;
     }
 
-    private sealed record Candidate(long StartTicks, long EndTicks, int Seen, int Missing);
+    /// <param name="Ends">The ends the latest passes gave it, oldest first, at most confirmEndPasses of them.</param>
+    private sealed record Candidate(long StartTicks, IReadOnlyList<long> Ends, int Seen, int Missing)
+    {
+        /// <summary>Gets the end answered: the least of the latest passes' ends.</summary>
+        public long EndTicks => Ends.Min();
+    }
 }
