@@ -124,7 +124,8 @@
   // While the item is still recording, /ComskipSegments/Live comes first and is asked again
   // every LIVE_RECHECK_MS: Jellyfin's own segments for it exist (the plugin stores the breaks
   // found so far) but keep changing, and caching the first answer would miss every later
-  // break. Once the recording has finished, Jellyfin's segments are the answer.
+  // break. The same holds after the recording ends until its final result is stored (the
+  // live answer is Provisional then). After that, Jellyfin's segments are the answer.
   function fetchCommercialSegments(apiClient, itemId) {
     var cached = segmentsCache[itemId];
     if (cached) {
@@ -152,12 +153,12 @@
     });
   }
 
-  // The breaks found so far when the item is still recording, or null when it is not (or
-  // the plugin could not say).
+  // The breaks found so far when the item is still recording, or has finished without its
+  // final result yet; null when neither (or the plugin could not say).
   function fetchLiveSegments(apiClient, itemId) {
     return apiClient.getJSON(apiClient.getUrl('ComskipSegments/Live/' + itemId))
       .then(function (res) {
-        if (!(res && res.InProgress)) {
+        if (!(res && (res.InProgress || res.Provisional))) {
           if (liveBreaks.itemId === itemId) {
             liveBreaks = { itemId: null, segs: [] };
           }
