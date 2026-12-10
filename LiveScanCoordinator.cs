@@ -36,9 +36,9 @@ namespace Jellyfin.Plugin.ComskipSegments.Detection;
 ///
 /// In practice, confirmed live against a real recording, Comskip can also exit ON ITS OWN
 /// well before the recording finishes — observed exiting after ~2 minutes of a 21-minute
-/// recording, apparently hitting comskip.ini's <c>live_tv_retries</c> limit on a pause in
-/// the writer's pacing (the ini's own comment suggests raising it, e.g. "Change to 16 when
-/// using live_tv in BTV"). A self-exited process's .edl only covers whatever it saw before
+/// recording, hitting comskip.ini's <c>live_tv_retries</c> limit on a pause in the writer's
+/// pacing (16 in the ini Install Comskip writes: 64 s). The live ini now sets it from the
+/// stalled recording timeout (<see cref="ComskipIni.LiveKeys"/>). A self-exited process's .edl only covers whatever it saw before
 /// it gave up (but see <see cref="FinishedWithFile"/>: exiting after the recording stopped
 /// growing is the normal end, with the whole file read) — silently trusting it as "the" result for the whole recording would be
 /// **worse** than not having this feature at all. So every path that would hand a job's
@@ -469,31 +469,23 @@ public sealed class LiveScanCoordinator : IDisposable
     }
 
     /// <summary>
-    /// The ini the live process runs with, written beside the job's outputs: the configured
-    /// one with live_tv_follow=1, and live_master_interval when the periodic analysis is
-    /// wanted. live_tv_follow makes Comskip wait at the end of the growing file instead of
-    /// closing it, reopening it and seeking back, a seek that can land past frames it never
-    /// decodes (8% of a rugby broadcast's frames, in 114 gaps); stock Comskip ignores it, as
-    /// it does live_master_interval. Only the live process gets the keys; the finished-file
-    /// scans keep the configured ini, so a Comskip that honours live_master_interval does not
-    /// fork passes nobody reads during a full scan. Comskip takes the first place a key
-    /// appears, a comment included, so every line that names one of these keys is replaced.
+    /// The ini the live process runs with, written beside the job's outputs: the configured one
+    /// with the live keys set (<see cref="ComskipIni.LiveKeys"/>): <c>live_tv=1</c> and
+    /// <c>output_edl=1</c>, which a live scan cannot do without; <c>live_tv_retries</c> from the
+    /// stalled recording timeout; <c>live_tv_follow=1</c>, which makes Comskip wait at the end of
+    /// the growing file instead of closing it, reopening it and seeking back, a seek that can
+    /// land past frames it never decodes (8% of a rugby broadcast's frames, in 114 gaps); and
+    /// <c>live_master_interval</c> when the periodic analysis is wanted. Stock Comskip ignores
+    /// the last two. Only the live process gets them; the finished-file scans have their own
+    /// copy, so a Comskip that honours live_master_interval does not fork passes nobody reads
+    /// during a full scan.
     /// </summary>
     private string LiveIni(string iniPath, string liveIniPath)
     {
-        var keys = new List<(string Key, int Value)> { ("live_tv_follow", 1) };
-        var interval = Plugin.Instance?.Configuration.LiveAnalysisIntervalSeconds ?? 0;
-        if (interval > 0)
-        {
-            keys.Add(("live_master_interval", interval));
-        }
-
         try
         {
-            var lines = File.ReadAllLines(iniPath)
-                .Where(l => !keys.Any(k => l.Contains(k.Key + "=", StringComparison.Ordinal)))
-                .Concat(keys.Select(k => $"{k.Key}={k.Value}"));
-            File.WriteAllLines(liveIniPath, lines);
+            var cfg = Plugin.Instance?.Configuration ?? new Configuration.PluginConfiguration();
+            File.WriteAllText(liveIniPath, ComskipIni.With(File.ReadAllText(iniPath), ComskipIni.LiveKeys(cfg)));
             return liveIniPath;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -811,9 +803,9 @@ public sealed class LiveScanCoordinator : IDisposable
 
         _logger.LogWarning(
             "Live Comskip scan for {Path} exited on its own (exit code {ExitCode}) before the recording "
-            + "finished, well short of a full pass — likely comskip.ini's live_tv_retries giving up on a "
-            + "pause in the recording writer. Its partial result is discarded; {Next} The full scan once "
-            + "the recording settles is the final word either way; consider raising live_tv_retries if this recurs.\n"
+            + "finished, well short of a full pass — likely the recording stalled for longer than the stalled "
+            + "recording timeout (Settings). Its partial result is discarded; {Next} The full scan once "
+            + "the recording settles is the final word either way; consider raising that timeout if this recurs.\n"
             + "--- Comskip output (tail) ---\n{Output}",
             mediaPath,
             exitCode,

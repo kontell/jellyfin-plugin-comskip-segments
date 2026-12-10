@@ -64,11 +64,10 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>
     /// Start a live-tuned Comskip process the moment a recording begins, instead of
     /// waiting until it finishes, so the post-recording scan just reads whatever that
-    /// process already produced instead of scanning the whole file from scratch. This
-    /// needs <c>live_tv=1</c> and <c>output_edl=1</c> set in the configured comskip.ini
-    /// (the latter is already required for normal detection to work at all) — without
-    /// <c>live_tv=1</c>, Comskip may exit early or misbehave against a file that's still
-    /// growing. Trade-off: because the live process is killed (not gracefully stopped)
+    /// process already produced instead of scanning the whole file from scratch. The live
+    /// process runs with its own copy of the configured comskip.ini, with <c>live_tv=1</c>,
+    /// <c>output_edl=1</c> and the other run-mode keys set (see <see cref="Comskip.ComskipIni"/>),
+    /// so the ini needs nothing for it. Trade-off: because the live process is killed (not gracefully stopped)
     /// once the recording settles, its analysis may trail the true end of the recording
     /// by a few seconds, so a break right at the very end could be missed; this is the
     /// same reason live TV playback itself can never show marks in real time (see
@@ -77,6 +76,15 @@ public class PluginConfiguration : BasePluginConfiguration
     /// instant post-recording marks matter enough to pay for it.
     /// </summary>
     public bool EnableLiveScanStart { get; set; }
+
+    /// <summary>
+    /// How long, in minutes, a live scan waits for a recording that has stopped growing before
+    /// it gives up: Comskip's <c>live_tv_retries</c>, set in the live process's ini (4 s each).
+    /// A pause in the tuner's stream longer than this ends the live scan, and the full scan
+    /// after the recording is the only result. The ini Install Comskip writes has 16 retries,
+    /// 64 s, which ended live scans on ordinary pauses.
+    /// </summary>
+    public int StalledRecordingTimeoutMinutes { get; set; } = 20;
 
     /// <summary>
     /// With live scans on, store the breaks the live Comskip has found so far as Jellyfin
