@@ -1492,6 +1492,9 @@ public sealed class DetectionManager : BackgroundService
 
         _logger.LogInformation("{Status}: {Count} break(s) for {Path}", status, breaks.Count, item.Path);
 
+        // The final result is stored: the provider serves it from now on, not the live breaks.
+        _liveScanCoordinator.ForgetLiveBreaks(item.Path);
+
         if (cfg.PlaceEdlBesideRecording)
         {
             PlaceEdlBesideRecording(result.EdlPath, item.Path);

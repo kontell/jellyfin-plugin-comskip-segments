@@ -131,7 +131,7 @@ public sealed class LiveSegmentPublisher : BackgroundService
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            var breaks = _coordinator.GetLiveBreaks(path);
+            var breaks = await _coordinator.GetLiveBreaksAsync(path, cancellationToken).ConfigureAwait(false);
             if (breaks is null)
             {
                 continue; // nothing yet, or the process gave up

@@ -135,7 +135,7 @@ public sealed class BadgeController : ControllerBase
 
                     var scanning = _live.IsTracking(path);
                     int? minutes = null;
-                    if (scanning && _live.GetLiveBreaks(path) is { } found)
+                    if (scanning && await _live.GetLiveBreaksAsync(path, cancellationToken).ConfigureAwait(false) is { } found)
                     {
                         minutes = Minutes(found, roundUp: false);
                     }
@@ -184,7 +184,7 @@ public sealed class BadgeController : ControllerBase
         }
 
         var segments = new List<LiveSegment>();
-        if (_live.GetLiveBreaks(path) is { } breaks)
+        if (await _live.GetLiveBreaksAsync(path, ct).ConfigureAwait(false) is { } breaks)
         {
             try
             {

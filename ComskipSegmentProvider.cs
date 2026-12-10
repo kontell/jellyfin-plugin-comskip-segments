@@ -93,12 +93,12 @@ public sealed class ComskipSegmentProvider : IMediaSegmentProvider
         return ValueTask.FromResult(ok);
     }
 
-    public Task<IReadOnlyList<MediaSegmentDto>> GetMediaSegments(
+    public async Task<IReadOnlyList<MediaSegmentDto>> GetMediaSegments(
         MediaSegmentGenerationRequest request,
         CancellationToken cancellationToken)
     {
-        var segments = CommercialSegments(request.ItemId);
-        return Task.FromResult(WithProgramStart(request.ItemId, segments));
+        var segments = await CommercialSegmentsAsync(request.ItemId, cancellationToken).ConfigureAwait(false);
+        return WithProgramStart(request.ItemId, segments);
     }
 
     /// <summary>
@@ -125,15 +125,15 @@ public sealed class ComskipSegmentProvider : IMediaSegmentProvider
         return list;
     }
 
-    private IReadOnlyList<MediaSegmentDto> CommercialSegments(Guid itemId)
+    private async Task<IReadOnlyList<MediaSegmentDto>> CommercialSegmentsAsync(Guid itemId, CancellationToken cancellationToken)
     {
-        // A recording still being written, with a live scan tailing it: its breaks so far.
-        // Only until a finished result exists; that one is the store's.
+        // A recording a live scan has been tailing: its breaks so far, until a finished
+        // result exists (that one is the store's), so the rows stay through the gap between
+        // the live job's end and the final scan.
         if (!_store.IsCompleted(itemId)
             && _libraryManager.GetItemById(itemId) is BaseItem recording
             && recording.Path is { } recordingPath
-            && _live.IsTracking(recordingPath)
-            && _live.GetLiveBreaks(recordingPath) is { } liveBreaks)
+            && await _live.GetLiveBreaksAsync(recordingPath, cancellationToken).ConfigureAwait(false) is { } liveBreaks)
         {
             return ToSegments(itemId, liveBreaks);
         }
