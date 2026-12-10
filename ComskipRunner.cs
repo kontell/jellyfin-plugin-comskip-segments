@@ -20,7 +20,8 @@ public enum ComskipOutcome
 
 /// <param name="Error">Why it failed, in a few words (the Queue tab shows it).</param>
 /// <param name="Pieces">Comskip's pieces (see <see cref="ComskipPieces"/>), when asked for and found.</param>
-public sealed record ComskipRunResult(ComskipOutcome Outcome, string? EdlPath, string Log, string? Error = null, IReadOnlyList<ComskipPiece>? Pieces = null);
+/// <param name="IniPath">The ini Comskip ran with (the configured one, or the copy made for finished files).</param>
+public sealed record ComskipRunResult(ComskipOutcome Outcome, string? EdlPath, string Log, string? Error = null, IReadOnlyList<ComskipPiece>? Pieces = null, string? IniPath = null);
 
 /// <summary>
 /// Launches the external Comskip binary as a child process.
@@ -46,7 +47,8 @@ public sealed class ComskipRunner
         CancellationToken cancellationToken,
         Action<int>? started = null,
         Func<TimeSpan>? activeTime = null,
-        bool wantPieces = false)
+        bool wantPieces = false,
+        bool keepFrames = false)
     {
         // Defensive: a stray leading/trailing space on a configured path makes it
         // non-rooted on Linux, so Comskip would write its output to a relative dir.
@@ -58,7 +60,7 @@ public sealed class ComskipRunner
         Directory.CreateDirectory(workDir);
         ClearOldOutput(workDir, mediaPath, _logger);
         var configuredIni = iniPath;
-        iniPath = FinishedFileIni(iniPath, workDir, _logger, wantPieces);
+        iniPath = FinishedFileIni(iniPath, workDir, _logger, wantPieces, keepFrames);
 
         var psi = new ProcessStartInfo
         {
@@ -163,7 +165,7 @@ public sealed class ComskipRunner
             }
         }
 
-        return new ComskipRunResult(ComskipOutcome.Ran, edlPath, log.ToString(), Pieces: pieces);
+        return new ComskipRunResult(ComskipOutcome.Ran, edlPath, log.ToString(), Pieces: pieces, IniPath: iniPath);
     }
 
     /// <summary>
@@ -199,14 +201,16 @@ public sealed class ComskipRunner
     /// recording as it grows, but with it Comskip also waits at the end of a FINISHED file for more
     /// to arrive: 4 s, <c>live_tv_retries</c> times (16 here, so 64 s of nothing per scan, seen
     /// 2026-11-01). Without it the .edl and .txt came out byte for byte the same, a minute sooner.
+    /// With <paramref name="keepFrames"/>, <see cref="ComskipIni.FrameDataKeys"/> are set too.
     /// Falls back to the configured ini if the copy can't be made.
     /// </summary>
-    internal static string FinishedFileIni(string iniPath, string workDir, ILogger logger, bool verbose = false)
+    internal static string FinishedFileIni(string iniPath, string workDir, ILogger logger, bool verbose = false, bool keepFrames = false)
     {
         try
         {
             var text = File.ReadAllText(iniPath);
-            var finished = ComskipIni.With(text, ComskipIni.FinishedKeys);
+            // With frame data kept, Comskip also leaves its per-frame .csv and the logo file for FrameData.
+            var finished = ComskipIni.With(text, keepFrames ? ComskipIni.FinishedKeys.Concat(ComskipIni.FrameDataKeys) : ComskipIni.FinishedKeys);
             if (verbose && !VerboseSetting.Matches(finished).Any(m => m.Groups[1].Value != "0"))
             {
                 // Comskip's piece list is only written to its log with verbose on.
@@ -220,7 +224,7 @@ public sealed class ComskipRunner
                 return iniPath; // nothing to change
             }
 
-            var target = Path.Combine(workDir, verbose ? "comskip-finished-files-pieces.ini" : "comskip-finished-files.ini");
+            var target = Path.Combine(workDir, "comskip-finished-files" + (verbose ? "-pieces" : string.Empty) + (keepFrames ? "-frames" : string.Empty) + ".ini");
             if (!File.Exists(target) || File.ReadAllText(target) != finished)
             {
                 File.WriteAllText(target, finished);
