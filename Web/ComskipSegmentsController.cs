@@ -73,7 +73,7 @@ public sealed class ComskipSegmentsController : ControllerBase
     {
         return Ok(new ValidateResponse(
             CheckBinary(request.ComskipPath?.Trim()),
-            CheckReadableFile(request.ComskipIniPath?.Trim()),
+            CheckIni(request.ComskipIniPath?.Trim()),
             CheckWritableDirectory(request.WorkDirectory?.Trim())));
     }
 
@@ -349,6 +349,43 @@ public sealed class ComskipSegmentsController : ControllerBase
         }
 
         return new CheckResult(true, "found and executable");
+    }
+
+    /// <summary>
+    /// <see cref="CheckReadableFile"/>, and the run-mode keys of the ini that scans set to other
+    /// values (<see cref="Comskip.ComskipIni"/>), so a setting that seems to do nothing is explained.
+    /// </summary>
+    private static CheckResult CheckIni(string? path)
+    {
+        var readable = CheckReadableFile(path);
+        if (!readable.Ok)
+        {
+            return readable;
+        }
+
+        try
+        {
+            var text = System.IO.File.ReadAllText(path!);
+            var cfg = Plugin.Instance?.Configuration ?? new Configuration.PluginConfiguration();
+            var finished = Comskip.ComskipIni.Replaced(text, Comskip.ComskipIni.FinishedKeys);
+            var live = Comskip.ComskipIni.Replaced(text, Comskip.ComskipIni.LiveKeys(cfg));
+            var notes = new List<string>();
+            if (finished.Count > 0)
+            {
+                notes.Add("scans of finished recordings replace " + string.Join(", ", finished));
+            }
+
+            if (live.Count > 0)
+            {
+                notes.Add("live scans replace " + string.Join(", ", live));
+            }
+
+            return notes.Count == 0 ? readable : new CheckResult(true, readable.Message + "; " + string.Join("; ", notes));
+        }
+        catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException)
+        {
+            return readable;
+        }
     }
 
     private static CheckResult CheckReadableFile(string? path)

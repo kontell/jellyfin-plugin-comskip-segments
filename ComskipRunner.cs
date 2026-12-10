@@ -192,13 +192,9 @@ public sealed class ComskipRunner
         }
     }
 
-    // Every live_tv=N setting, not live_tv_retries (Comskip finds "live_tv=" anywhere in the
-    // file, a comment included, so every match is changed).
-    private static readonly System.Text.RegularExpressions.Regex LiveTvSetting =
-        new(@"(?<![A-Za-z_])live_tv\s*=\s*\d+", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
-
     /// <summary>
-    /// The ini for scanning a finished file: the configured one with <c>live_tv=0</c>, written to the
+    /// The ini for scanning a finished file: the configured one with the finished-file keys set
+    /// (<see cref="ComskipIni.FinishedKeys"/>: <c>live_tv=0</c>, <c>output_edl=1</c>), written to the
     /// work folder (rewritten only when it changes). The live scan needs <c>live_tv=1</c> to follow a
     /// recording as it grows, but with it Comskip also waits at the end of a FINISHED file for more
     /// to arrive: 4 s, <c>live_tv_retries</c> times (16 here, so 64 s of nothing per scan, seen
@@ -210,7 +206,7 @@ public sealed class ComskipRunner
         try
         {
             var text = File.ReadAllText(iniPath);
-            var finished = LiveTvSetting.IsMatch(text) ? LiveTvSetting.Replace(text, "live_tv=0") : text;
+            var finished = ComskipIni.With(text, ComskipIni.FinishedKeys);
             if (verbose && !VerboseSetting.Matches(finished).Any(m => m.Groups[1].Value != "0"))
             {
                 // Comskip's piece list is only written to its log with verbose on.
@@ -234,7 +230,7 @@ public sealed class ComskipRunner
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            logger.LogWarning(ex, "Could not make a live_tv=0 copy of {Ini}; scanning with it as is (each scan waits about a minute at the end)", iniPath);
+            logger.LogWarning(ex, "Could not write the scan's copy of {Ini} (live_tv=0, output_edl=1); scanning with it as is", iniPath);
             return iniPath;
         }
     }
