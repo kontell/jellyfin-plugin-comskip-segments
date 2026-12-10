@@ -469,24 +469,30 @@ public sealed class LiveScanCoordinator : IDisposable
     }
 
     /// <summary>
-    /// The ini the live process runs with: the configured one, plus live_master_interval
-    /// when the periodic analysis is wanted, written beside the job's outputs. Only the
-    /// live process gets the key; the finished-file scans keep the configured ini, so a
-    /// Comskip that honours it does not fork passes nobody reads during a full scan.
+    /// The ini the live process runs with, written beside the job's outputs: the configured
+    /// one with live_tv_follow=1, and live_master_interval when the periodic analysis is
+    /// wanted. live_tv_follow makes Comskip wait at the end of the growing file instead of
+    /// closing it, reopening it and seeking back, a seek that can land past frames it never
+    /// decodes (8% of a rugby broadcast's frames, in 114 gaps); stock Comskip ignores it, as
+    /// it does live_master_interval. Only the live process gets the keys; the finished-file
+    /// scans keep the configured ini, so a Comskip that honours live_master_interval does not
+    /// fork passes nobody reads during a full scan. Comskip takes the first place a key
+    /// appears, a comment included, so every line that names one of these keys is replaced.
     /// </summary>
     private string LiveIni(string iniPath, string liveIniPath)
     {
+        var keys = new List<(string Key, int Value)> { ("live_tv_follow", 1) };
         var interval = Plugin.Instance?.Configuration.LiveAnalysisIntervalSeconds ?? 0;
-        if (interval <= 0)
+        if (interval > 0)
         {
-            return iniPath;
+            keys.Add(("live_master_interval", interval));
         }
 
         try
         {
             var lines = File.ReadAllLines(iniPath)
-                .Where(l => !l.TrimStart().StartsWith("live_master_interval=", StringComparison.OrdinalIgnoreCase))
-                .Append($"live_master_interval={interval}");
+                .Where(l => !keys.Any(k => l.Contains(k.Key + "=", StringComparison.Ordinal)))
+                .Concat(keys.Select(k => $"{k.Key}={k.Value}"));
             File.WriteAllLines(liveIniPath, lines);
             return liveIniPath;
         }
