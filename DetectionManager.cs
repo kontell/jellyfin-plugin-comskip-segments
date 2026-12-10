@@ -530,32 +530,14 @@ public sealed class DetectionManager : BackgroundService
     }
 
     /// <summary>
-    /// True if <paramref name="path"/> is under the recordings folder or one of the scan
+    /// True if <paramref name="path"/> is under one of the recording folders or the scan
     /// paths — the only places Comskip runs automatically. Archives added from elsewhere
     /// (NAS shares) get their breaks from an existing .edl, or from a manual scan.
     /// </summary>
     public static bool IsInAutoScope(string? path)
     {
-        if (string.IsNullOrEmpty(path))
-        {
-            return false;
-        }
-
         var cfg = Config;
-        var roots = new List<string>();
-        if (!string.IsNullOrWhiteSpace(cfg.RecordingsPath))
-        {
-            roots.Add(cfg.RecordingsPath);
-        }
-
-        roots.AddRange((cfg.ScanPaths ?? string.Empty)
-            .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
-
-        return roots.Any(root =>
-        {
-            var r = root.TrimEnd('/') + "/";
-            return path.StartsWith(r, StringComparison.Ordinal);
-        });
+        return RecordingRoots.IsUnderAny(path, RecordingRoots.Effective(cfg).Concat(RecordingRoots.Split(cfg.ScanPaths)));
     }
 
     /// <summary>The .edl another program would leave beside <paramref name="videoPath"/> (same name, .edl extension).</summary>

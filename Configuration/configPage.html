@@ -68,9 +68,10 @@
                     <h2>DVR recordings</h2>
 
                     <div class="inputContainer">
-                        <label class="inputLabel inputLabelUnfocused" for="RecordingsPath">Recordings folder</label>
-                        <input id="RecordingsPath" name="RecordingsPath" type="text" is="emby-input" />
-                        <div class="fieldDescription">New items under this folder are auto-detected as recordings.</div>
+                        <label class="inputLabel inputLabelUnfocused" for="RecordingsPath">Recordings folders</label>
+                        <textarea id="RecordingsPath" name="RecordingsPath" rows="3" class="emby-input"></textarea>
+                        <div class="fieldDescription">One absolute path per line; folders below each one are included. New videos in them are auto-detected as recordings. Leave empty to use the folders Jellyfin's own DVR records into (Live TV settings).</div>
+                        <div class="fieldDescription" id="RecordingFoldersInfo"></div>
                     </div>
 
                     <label class="checkboxContainer">
@@ -571,6 +572,7 @@
                 page.querySelector("#ComskipIniPath").value = config.ComskipIniPath || "";
                 page.querySelector("#WorkDirectory").value = config.WorkDirectory || "";
                 page.querySelector("#RecordingsPath").value = config.RecordingsPath || "";
+                showRecordingFolders(page);
                 page.querySelector("#ProcessRecordingsAutomatically").checked = !!config.ProcessRecordingsAutomatically;
                 page.querySelector("#EnableBackstopScan").checked = config.EnableBackstopScan !== false;
                 page.querySelector("#ManualScanIgnoresOtherEdl").checked = config.ManualScanIgnoresOtherEdl !== false;
@@ -637,6 +639,22 @@
                 });
 
             // Install Comskip: what's installed now, and the button (shown where it can install).
+            // Recordings folders: which of Jellyfin's DVR folders are used when the setting is empty.
+            function showRecordingFolders(page) {
+                var box = page.querySelector("#RecordingFoldersInfo");
+                ApiClient.ajax({ type: "GET", url: ApiClient.getUrl("ComskipSegments/RecordingFolders"), dataType: "json" }).then(function (r) {
+                    var list = (r.Jellyfin || []).join(", ");
+                    var typed = page.querySelector("#RecordingsPath").value.trim().length > 0;
+                    if (!list) {
+                        box.textContent = typed ? "" : "Jellyfin's DVR folders couldn't be read: list your recordings folders above.";
+                    } else if (typed) {
+                        box.textContent = "Jellyfin's DVR records into: " + list + " (not used while folders are listed above).";
+                    } else {
+                        box.textContent = "In use now, from Jellyfin's DVR settings: " + list + ".";
+                    }
+                }).catch(function () { box.textContent = ""; });
+            }
+
             function showComskipInfo(page) {
                 var status = page.querySelector("#ComskipStatus");
                 var btn = page.querySelector("#InstallComskipBtn");
@@ -702,6 +720,11 @@
                     out.textContent = "Installing the web overlay failed (the server didn't answer).";
                 });
             });
+
+            (function () {
+                var recPage = document.querySelector("#ComskipSegmentsConfigPage");
+                recPage.querySelector("#RecordingsPath").addEventListener("input", function () { showRecordingFolders(recPage); });
+            })();
 
             document.querySelector("#ComskipSegmentsConfigPage").addEventListener("pageshow", function () {
                 showComskipInfo(this);

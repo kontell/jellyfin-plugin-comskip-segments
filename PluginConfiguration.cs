@@ -11,7 +11,11 @@ public class PluginConfiguration : BasePluginConfiguration
     private string _comskipPath = string.Empty;
     private string _comskipIniPath = string.Empty;
     private string _workDirectory = string.Empty;
-    private string _recordingsPath = "/var/lib/jellyfin/data/livetv/recordings";
+    // Empty = Jellyfin's own DVR folders. Before 1.3.11.0 this defaulted to Jellyfin's default
+    // recording folder only, which missed separate movie and series folders (issue #3); a
+    // saved copy of that old default is read as empty.
+    private const string OldDefaultRecordingsPath = "/var/lib/jellyfin/data/livetv/recordings";
+    private string _recordingsPath = string.Empty;
 
     /// <summary>Absolute path to the comskip binary (executable by the Jellyfin service account).</summary>
     public string ComskipPath
@@ -39,13 +43,19 @@ public class PluginConfiguration : BasePluginConfiguration
     }
 
     /// <summary>
-    /// Absolute path to the DVR recordings root. New items whose path is under this
-    /// folder are auto-detected as recordings when ProcessRecordingsAutomatically is on.
+    /// The DVR recordings folders, one absolute path per line (the name is kept from when it
+    /// held one). Videos in them, or below them, are auto-detected as recordings when
+    /// ProcessRecordingsAutomatically is on. Empty: the folders Jellyfin's own DVR records
+    /// into (see <see cref="RecordingRoots"/>).
     /// </summary>
     public string RecordingsPath
     {
         get => _recordingsPath;
-        set => _recordingsPath = value?.Trim() ?? string.Empty;
+        set
+        {
+            var v = value?.Trim() ?? string.Empty;
+            _recordingsPath = v.TrimEnd('/') == OldDefaultRecordingsPath ? string.Empty : v;
+        }
     }
 
     /// <summary>Automatically run detection when a new recording appears.</summary>

@@ -26,11 +26,12 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
     // This GUID must match pluginUniqueId in Configuration/configPage.html.
     private static readonly Guid PluginId = Guid.Parse("e8f9a7c2-4b3d-4e1a-9c6f-2a1b0c3d4e5f");
 
-    public Plugin(IApplicationPaths applicationPaths, IXmlSerializer xmlSerializer)
+    public Plugin(IApplicationPaths applicationPaths, IXmlSerializer xmlSerializer, IConfigurationManager configurationManager)
         : base(applicationPaths, xmlSerializer)
     {
         Instance = this;
         LiveBuffers.DataPath = applicationPaths.DataPath;
+        RecordingRoots.Config = configurationManager;
     }
 
     public static Plugin? Instance { get; private set; }

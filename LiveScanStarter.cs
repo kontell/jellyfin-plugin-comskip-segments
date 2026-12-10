@@ -98,7 +98,9 @@ public sealed class LiveScanStarter : BackgroundService
                 continue;
             }
 
-            if (!string.IsNullOrWhiteSpace(cfg.RecordingsPath) && !IsUnder(rec.Path, cfg.RecordingsPath))
+            // Only recordings in the recording folders (when none can be found, every one).
+            var roots = RecordingRoots.Effective(cfg);
+            if (roots.Count > 0 && !RecordingRoots.IsUnderAny(rec.Path, roots))
             {
                 continue;
             }
@@ -142,11 +144,4 @@ public sealed class LiveScanStarter : BackgroundService
         }
     }
 
-    private static bool IsUnder(string path, string root)
-    {
-        var full = Path.GetFullPath(path);
-        var rootFull = Path.GetFullPath(root)
-            .TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
-        return full.StartsWith(rootFull, StringComparison.Ordinal);
-    }
 }

@@ -77,6 +77,24 @@ public sealed class ComskipSegmentsController : ControllerBase
             CheckWritableDirectory(request.WorkDirectory?.Trim())));
     }
 
+    /// <summary>
+    /// The recording folders in use, for the settings page: Jellyfin's DVR folders (used when
+    /// the setting is empty), and whether the setting overrides them.
+    /// </summary>
+    [HttpGet("RecordingFolders")]
+    [Authorize(Policy = Policies.RequiresElevation)]
+    public ActionResult<RecordingFoldersInfo> RecordingFolders()
+    {
+        var cfg = Plugin.Instance!.Configuration;
+        var configured = RecordingRoots.Configured(cfg);
+        return Ok(new RecordingFoldersInfo(RecordingRoots.FromJellyfin(), configured.Count > 0));
+    }
+
+    /// <summary>Answer of <see cref="RecordingFolders"/>.</summary>
+    /// <param name="Jellyfin">The folders Jellyfin's own DVR records into.</param>
+    /// <param name="Configured">Whether the setting lists folders of its own (then Jellyfin's aren't used).</param>
+    public sealed record RecordingFoldersInfo(IReadOnlyList<string> Jellyfin, bool Configured);
+
     /// <summary>Whether Comskip is installed (and which), and whether Install Comskip can install it here.</summary>
     [HttpGet("ComskipInfo")]
     [Authorize(Policy = Policies.RequiresElevation)]

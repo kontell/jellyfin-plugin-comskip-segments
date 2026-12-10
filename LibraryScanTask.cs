@@ -83,15 +83,10 @@ public sealed class LibraryScanTask : IScheduledTask
     {
         var cfg = Plugin.Instance?.Configuration ?? new PluginConfiguration();
 
-        var roots = new List<string>();
-        if (!string.IsNullOrWhiteSpace(cfg.RecordingsPath))
-        {
-            roots.Add(cfg.RecordingsPath);
-        }
-
-        roots.AddRange(
-            (cfg.ScanPaths ?? string.Empty)
-            .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+        var roots = RecordingRoots.Effective(cfg)
+            .Concat(RecordingRoots.Split(cfg.ScanPaths))
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
 
         if (roots.Count == 0)
         {

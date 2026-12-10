@@ -84,8 +84,7 @@ public sealed class RecordingWatcher : IHostedService, IDisposable
             return;
         }
 
-        var recordingsPath = cfg.RecordingsPath;
-        if (string.IsNullOrWhiteSpace(recordingsPath) || !IsUnder(video.Path, recordingsPath))
+        if (!RecordingRoots.Contains(cfg, video.Path))
         {
             return;
         }
@@ -219,13 +218,6 @@ public sealed class RecordingWatcher : IHostedService, IDisposable
         }
     }
 
-    private static bool IsUnder(string path, string root)
-    {
-        var full = Path.GetFullPath(path);
-        var rootFull = Path.GetFullPath(root)
-            .TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
-        return full.StartsWith(rootFull, StringComparison.Ordinal);
-    }
 
     private sealed class PendingItem
     {

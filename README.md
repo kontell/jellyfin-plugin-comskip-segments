@@ -134,10 +134,13 @@ that case rather than being hidden outright.
 ## Use
 
 - **DVR:** leave "Automatically detect commercials on new recordings" on. New recordings
-  under the recordings folder are queued automatically.
+  in the recordings folders are queued automatically. With "Recordings folders" left
+  empty, those are the folders Jellyfin's own DVR records into (Live TV settings: the
+  recording path, and the separate movie and series paths if set); the settings page shows
+  which. To use others, list them one per line; folders below each one are included.
 - **Existing files:** add absolute folders to "Extra scan folders", then run
   Dashboard → Scheduled Tasks → **Scan library for commercials (Comskip)** on demand.
-  Comskip only runs automatically on files under the recordings folder and those extra
+  Comskip only runs automatically on files in the recordings folders and those extra
   folders; any other library (e.g. archives on a NAS) is never scanned unless you ask for
   it from an item's "..." menu.
 - **Archives with an .edl already:** when a video has an `.edl` beside it (same name,
