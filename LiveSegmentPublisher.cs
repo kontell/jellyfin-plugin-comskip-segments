@@ -41,7 +41,10 @@ namespace Jellyfin.Plugin.ComskipSegments.Detection;
 /// A recording has no library item until something asks the library to look at its
 /// path (Jellyfin 12 makes one at the start of the recording; older servers do not), so
 /// once there is a break to store the nearest folder the library already knows is asked
-/// to refresh it, at most once a minute until the item exists. The harvest and a live
+/// to refresh it: one request a minute for all recordings together, and at most
+/// <see cref="MaxRefreshRequests"/> for one recording. An item whose libraries all
+/// disable this provider is left alone, since Jellyfin would never ask the provider for
+/// it and the rows would be "put back" every poll. The harvest and a live
 /// publish never overlap (<see cref="LiveScanCoordinator.LockPublishAsync"/>), so the
 /// final result is never written over by a live list.
 /// </summary>
@@ -50,6 +53,9 @@ public sealed class LiveSegmentPublisher : BackgroundService
     private static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(15);
     private static readonly TimeSpan RefreshRequestInterval = TimeSpan.FromSeconds(60);
 
+    /// <summary>How many times the library is asked to pick up one recording before giving up on it.</summary>
+    private const int MaxRefreshRequests = 5;
+
     /// <summary>A stored row this close to a break, at both ends, is that break's row.</summary>
     private const long RowToleranceTicks = (long)(0.5 * TimeSpan.TicksPerSecond);
 
@@ -57,10 +63,13 @@ public sealed class LiveSegmentPublisher : BackgroundService
     private readonly IServiceProvider _serviceProvider;
     private readonly LiveScanCoordinator _coordinator;
 
-    // Per recording path: the breaks last handed to Jellyfin, and when a library
-    // refresh was last asked for, so the request is not repeated every poll.
+    // Per recording path: the breaks last handed to Jellyfin, how often the library was
+    // asked to pick it up, and whether its libraries disable this provider (said once).
+    // The paths go when their job does.
     private readonly ConcurrentDictionary<string, IReadOnlyList<CommercialBreak>> _published = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, DateTime> _refreshRequested = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, int> _refreshRequests = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, bool> _disabled = new(StringComparer.Ordinal);
+    private DateTime _lastRefreshRequest = DateTime.MinValue;
 
     public LiveSegmentPublisher(
         ILogger<LiveSegmentPublisher> logger,
@@ -79,7 +88,7 @@ public sealed class LiveSegmentPublisher : BackgroundService
             try
             {
                 var cfg = Plugin.Instance?.Configuration;
-                if (cfg is not null && cfg.PublishLiveSegments)
+                if (cfg is { EnableLiveScanStart: true, PublishLiveSegments: true })
                 {
                     await PollOnceAsync(stoppingToken).ConfigureAwait(false);
                 }
@@ -107,10 +116,11 @@ public sealed class LiveSegmentPublisher : BackgroundService
     private async Task PollOnceAsync(CancellationToken cancellationToken)
     {
         var paths = _coordinator.TrackedPaths();
-        foreach (var gone in _published.Keys.Concat(_refreshRequested.Keys).Distinct().Where(p => !paths.Contains(p, StringComparer.Ordinal)).ToList())
+        foreach (var gone in _published.Keys.Concat(_refreshRequests.Keys).Concat(_disabled.Keys).Distinct().Where(p => !paths.Contains(p, StringComparer.Ordinal)).ToList())
         {
             _published.TryRemove(gone, out _);
-            _refreshRequested.TryRemove(gone, out _);
+            _refreshRequests.TryRemove(gone, out _);
+            _disabled.TryRemove(gone, out _);
         }
 
         if (paths.Count == 0)
@@ -171,6 +181,16 @@ public sealed class LiveSegmentPublisher : BackgroundService
         CancellationToken cancellationToken)
     {
         var options = library.GetLibraryOptions(item);
+        if (options.DisabledMediaSegmentProviders.Contains(Providers.ComskipSegmentProvider.ProviderName, StringComparer.OrdinalIgnoreCase))
+        {
+            if (_disabled.TryAdd(path, true))
+            {
+                _logger.LogInformation("Not storing live breaks for {Path}: its library has the Comskip provider turned off", item.Path);
+            }
+
+            return;
+        }
+
         var unchanged = _published.TryGetValue(path, out var last) && last.SequenceEqual(breaks);
         if (breaks.Count == 0 && (unchanged || last is null))
         {
@@ -220,12 +240,18 @@ public sealed class LiveSegmentPublisher : BackgroundService
     private void RequestLibraryRefresh(string path, ILibraryManager library)
     {
         var now = DateTime.UtcNow;
-        if (_refreshRequested.TryGetValue(path, out var last) && now - last < RefreshRequestInterval)
+        var asked = _refreshRequests.GetValueOrDefault(path);
+        if (asked >= MaxRefreshRequests || now - _lastRefreshRequest < RefreshRequestInterval)
         {
             return;
         }
 
-        _refreshRequested[path] = now;
+        _lastRefreshRequest = now;
+        _refreshRequests[path] = asked + 1;
+        if (asked + 1 == MaxRefreshRequests)
+        {
+            _logger.LogWarning("{Path} still has no library item after {Count} requests; not asking again, so its live breaks wait for the final scan", path, MaxRefreshRequests);
+        }
 
         var dir = Path.GetDirectoryName(path) ?? string.Empty;
         var parent = Path.GetDirectoryName(dir) ?? string.Empty;
