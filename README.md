@@ -43,6 +43,14 @@ Requires the .NET SDK matching your server (net10.0 for the Jellyfin 12.0.x line
 dotnet publish -c Release
 ```
 
+The tests (xUnit) run with
+
+```
+dotnet test tests/Jellyfin.Plugin.ComskipSegments.Tests
+```
+
+and the *Build and test* workflow runs both on every pull request and push to `main`.
+
 The build output DLL is `Jellyfin.Plugin.ComskipSegments.dll` under
 `bin/Release/net10.0/`.
 

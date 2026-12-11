@@ -1,0 +1,25 @@
+name: Build and test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Build the plugin
+        run: dotnet build Jellyfin.Plugin.ComskipSegments.csproj -c Release
+
+      - name: Run the tests
+        run: dotnet test tests/Jellyfin.Plugin.ComskipSegments.Tests -c Release --logger "console;verbosity=normal"
