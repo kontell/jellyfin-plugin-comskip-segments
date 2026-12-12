@@ -64,9 +64,17 @@ public sealed class ScaledCopy
     public static string CopyPath(string workDir, string source)
         => Path.Combine(workDir, FolderName, Path.GetFileName(source));
 
-    /// <summary>Whether a recording this tall, and HDR or not, is analysed from a copy <paramref name="height"/> high.</summary>
+    /// <summary>Recordings up to this tall and in SDR are analysed as they are, whatever the copy's height.</summary>
+    public const int CopyAbove = 1080;
+
+    /// <summary>
+    /// Whether a recording this tall, and HDR or not, is analysed from a copy <paramref name="height"/> high:
+    /// one taller than <see cref="CopyAbove"/>, or HDR. An HD copy took longer to make than Comskip took to
+    /// read the HD recording, and saved a fifth of its CPU; a UHD one cut the scan to a third and the CPU
+    /// to an eighth, with the same breaks.
+    /// </summary>
     public static bool Wants(int height, int? videoHeight, bool hdr)
-        => height > 0 && videoHeight is > 0 && (videoHeight > height || hdr);
+        => height > 0 && videoHeight is > 0 && (videoHeight > Math.Max(height, CopyAbove) || hdr);
 
     /// <summary>Whether a copy covers the whole recording: both durations known, and the copy at most <see cref="CoverSlackSeconds"/> short.</summary>
     public static bool Covers(double? recordingSeconds, double? copySeconds)
