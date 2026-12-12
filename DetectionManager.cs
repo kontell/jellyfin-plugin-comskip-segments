@@ -51,6 +51,9 @@ public sealed class DetectionManager : BackgroundService
     // Waiting (in _queue) or running (in _running): one of each item at a time.
     private readonly ConcurrentDictionary<Guid, byte> _inFlight = new();
 
+    // Recordings already logged as left alone because their library turns the provider off.
+    private readonly ConcurrentDictionary<string, byte> _optedOut = new(StringComparer.Ordinal);
+
     // Per worker number, the scan it's on.
     private readonly ConcurrentDictionary<int, RunningScan> _running = new();
 
@@ -496,6 +499,16 @@ public sealed class DetectionManager : BackgroundService
             if (!IsInAutoScope(item.Path))
             {
                 _logger.LogDebug("Enqueue skipped for {Path}: outside the recordings folder and scan paths", item.Path);
+                return EnqueueResult.Skipped;
+            }
+
+            if (ProviderOptOut.IsTurnedOff(item.Path, _libraryManager))
+            {
+                if (_optedOut.TryAdd(item.Path!, 0))
+                {
+                    _logger.LogInformation("Not scanning {Path}: its library has the Comskip provider turned off", item.Path);
+                }
+
                 return EnqueueResult.Skipped;
             }
 

@@ -113,9 +113,16 @@ public sealed class LibraryScanTask : IScheduledTask
 
         var eligible = new List<BaseItem>(inScope.Count);
         var filtered = 0;
+        var turnedOff = 0;
+        var libraries = ProviderOptOut.Libraries(_libraryManager);
         foreach (var item in inScope)
         {
-            if (DetectionGate.ShouldAutoDetect(item, cfg, out var reason, ResolveChannel))
+            if (ProviderOptOut.IsTurnedOff(item.Path, libraries))
+            {
+                turnedOff++;
+                _logger.LogDebug("Library scan skipping {Path}: its library has the Comskip provider turned off", item.Path);
+            }
+            else if (DetectionGate.ShouldAutoDetect(item, cfg, out var reason, ResolveChannel))
             {
                 eligible.Add(item);
             }
@@ -127,9 +134,10 @@ public sealed class LibraryScanTask : IScheduledTask
         }
 
         _logger.LogInformation(
-            "Library scan: {Count} eligible item(s) to detect ({Filtered} excluded by allow/block list)",
+            "Library scan: {Count} eligible item(s) to detect ({Filtered} excluded by allow/block list, {TurnedOff} in libraries with the provider turned off)",
             eligible.Count,
-            filtered);
+            filtered,
+            turnedOff);
 
         var done = 0;
         foreach (var item in eligible)

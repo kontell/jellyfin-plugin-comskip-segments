@@ -180,8 +180,7 @@ public sealed class LiveSegmentPublisher : BackgroundService
         IMediaSegmentManager segments,
         CancellationToken cancellationToken)
     {
-        var options = library.GetLibraryOptions(item);
-        if (options.DisabledMediaSegmentProviders.Contains(Providers.ComskipSegmentProvider.ProviderName, StringComparer.OrdinalIgnoreCase))
+        if (ProviderOptOut.IsTurnedOff(path, library))
         {
             if (_disabled.TryAdd(path, true))
             {
@@ -191,6 +190,7 @@ public sealed class LiveSegmentPublisher : BackgroundService
             return;
         }
 
+        var options = library.GetLibraryOptions(item);
         var unchanged = _published.TryGetValue(path, out var last) && last.SequenceEqual(breaks);
         if (breaks.Count == 0 && (unchanged || last is null))
         {
