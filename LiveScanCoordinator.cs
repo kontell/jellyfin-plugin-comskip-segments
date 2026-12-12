@@ -525,7 +525,8 @@ public sealed class LiveScanCoordinator : IDisposable
 
     /// <summary>
     /// How far (0-1) the live Comskip process has read into the recording, from the kernel's
-    /// file offset for its open handle (/proc/pid/fdinfo); null when it can't be told
+    /// file offset for its open handle (/proc/pid/fdinfo) and the bytes it has read
+    /// (/proc/pid/io), whichever is less; null when it can't be told
     /// (not Linux, file not open, no access), in which case the result is used as before.
     /// </summary>
     private double? ReadProgress(int pid, string mediaPath)
@@ -554,7 +555,23 @@ public sealed class LiveScanCoordinator : IDisposable
                 }
             }
 
-            return position is null ? null : Math.Min(1.0, (double)position.Value / size);
+            if (position is null)
+            {
+                return null;
+            }
+
+            // Reading with live_tv_follow, the descriptor's position shows the end of the file
+            // however far Comskip has got. The bytes the process has read bound it too (they
+            // only run ahead of the position otherwise: the probe at the start, re-reads after
+            // a reopen), so the smaller of the two is the progress.
+            var read = File.ReadLines($"/proc/{pid}/io")
+                .FirstOrDefault(l => l.StartsWith("rchar:", StringComparison.Ordinal));
+            if (read is not null && long.TryParse(read.AsSpan(6).Trim(), out var bytesRead))
+            {
+                position = Math.Min(position.Value, bytesRead);
+            }
+
+            return Math.Min(1.0, (double)position.Value / size);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
