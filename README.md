@@ -157,6 +157,12 @@ that case rather than being hidden outright.
   Comskip only runs automatically on files in the recordings folders and those extra
   folders; any other library (e.g. archives on a NAS) is never scanned unless you ask for
   it from an item's "..." menu.
+- **A library that shouldn't have commercial segments:** turn the provider off in the
+  library's settings (Disabled media segment providers: Comskip Commercial Segments).
+  Jellyfin then shows none of its segments there, and the plugin leaves that library's
+  recordings alone: no automatic scan, no live scan, no breaks stored while recording. A
+  recording in another library that keeps the provider is scanned as usual, and a scan you
+  ask for from the dashboard or an item's "..." menu still runs.
 - **Archives with an .edl already:** when a video has an `.edl` beside it (same name,
   `.edl` extension) written by another program — SageTV, Channels DVR, Emby, a standalone
   Comskip — the plugin uses it instead of running Comskip, automatically (on Jellyfin's
