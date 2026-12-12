@@ -9,6 +9,14 @@
     "imageUrl": "https://raw.githubusercontent.com/mackandall/jellyfin-plugin-comskip-segments/main/icon.png",
     "versions": [
       {
+        "version": "1.3.11.1",
+        "changelog": "Bug fix: in the web player, commercial markers no longer go missing when a recording you started watching while it was recording finishes (the overlay uses the item when the playing source isn't a library item). Thanks to kontell (PR #5).",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/mackandall/jellyfin-plugin-comskip-segments/releases/download/v1.3.11.1/jellyfin-plugin-comskip-segments_1.3.11.1.zip",
+        "checksum": "92f98b5e721a3400ab6c6119d1b8c2c7",
+        "timestamp": "2026-12-12T08:04:36.0000000Z"
+      },
+      {
         "version": "1.3.11.0",
         "changelog": "Recordings folders: list several folders, one per line, or leave it empty (the new default) to use the folders Jellyfin's own DVR records into, including separate movie and series folders. A saved copy of the old default folder is read as empty. The settings page shows Jellyfin's folders.",
         "targetAbi": "12.0.0.0",
