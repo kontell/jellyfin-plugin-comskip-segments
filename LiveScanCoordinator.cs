@@ -387,7 +387,10 @@ public sealed class LiveScanCoordinator : IDisposable
             result = pass.Concat(last.Where(b => b.StartTicks > reach)).OrderBy(b => b.StartTicks).ToList();
         }
 
-        Remember(key, last, result, periodic: false);
+        // A job that finished with the file read its whole length, so its own .edl stands where its
+        // analyses' answer stood: kept as theirs, a process started again when the file grows
+        // carries on from it instead of answering afresh from its first analyses.
+        Remember(key, last, result, periodic: finished && known is { Periodic: true });
         return result;
     }
 
