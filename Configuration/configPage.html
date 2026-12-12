@@ -354,7 +354,7 @@
                             <option value="720">720p copy</option>
                             <option value="480">480p copy</option>
                         </select>
-                        <div class="fieldDescription">With a copy, Comskip analyses a copy of each recording that is taller than this or HDR, scaled down and tone mapped to SDR on the GPU set up in Jellyfin's <a is="emby-linkbutton" class="button-link" href="#/dashboard/playback/transcoding">transcoding settings</a>. Comskip decodes in software, so a UHD recording takes it several cores, and it reads HDR as flat and dim. Without hardware acceleration, or if a copy fails, the recording is analysed as it is. <span id="AnalysisHardware"></span></div>
+                        <div class="fieldDescription">With a copy, Comskip analyses a copy of each recording taller than 1080p or in HDR, scaled down to this height and tone mapped to SDR on the GPU set up in Jellyfin's <a is="emby-linkbutton" class="button-link" href="#/dashboard/playback/transcoding">transcoding settings</a>. Comskip decodes in software, so a UHD recording takes it several cores, and it reads HDR as flat and dim. Without hardware acceleration, or if a copy fails, the recording is analysed as it is. <span id="AnalysisHardware"></span></div>
                     </div>
 
                     <div class="inputContainer">

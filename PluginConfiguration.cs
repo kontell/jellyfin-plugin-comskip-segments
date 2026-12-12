@@ -89,7 +89,7 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>
     /// The height Comskip analyses recordings at: 0 (the default) as recorded, or 720 or 480 for a
     /// copy made on the GPU Jellyfin's hardware transcoding is set up with, scaled down and tone
-    /// mapped to SDR, of recordings that are taller or HDR. See <see cref="Comskip.ScaledCopy"/>.
+    /// mapped to SDR, of recordings taller than 1080p or in HDR. See <see cref="Comskip.ScaledCopy"/>.
     /// </summary>
     public int AnalysisHeight { get; set; }
 

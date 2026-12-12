@@ -8,13 +8,14 @@ public class ScaledCopyTests
 {
     [Theory]
     [InlineData(720, 2160, false, true)]   // UHD
-    [InlineData(720, 1080, false, true)]   // HD, taller than the copy
-    [InlineData(720, 720, false, false)]   // already that height
+    [InlineData(720, 1080, false, false)]  // HD: analysed as it is
+    [InlineData(480, 1440, false, true)]   // taller than HD
     [InlineData(720, 576, false, false)]
-    [InlineData(720, 720, true, true)]     // HDR at that height: tone mapped
+    [InlineData(720, 1080, true, true)]    // HDR: tone mapped
+    [InlineData(720, 720, true, true)]
     [InlineData(0, 2160, true, false)]     // as recorded
     [InlineData(720, null, false, false)]  // no video found
-    public void WantsACopyOfTallerOrHdrRecordings(int height, int? videoHeight, bool hdr, bool expected)
+    public void WantsACopyOfUhdOrHdrRecordings(int height, int? videoHeight, bool hdr, bool expected)
     {
         Assert.Equal(expected, ScaledCopy.Wants(height, videoHeight, hdr));
     }
