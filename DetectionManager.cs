@@ -37,6 +37,7 @@ public sealed class DetectionManager : BackgroundService
     private readonly ILibraryManager _libraryManager;
     private readonly IServiceProvider _serviceProvider;
     private readonly ComskipRunner _runner;
+    private readonly ScaledCopy _copies;
     private readonly DetectionStore _store;
     private readonly RecordingChannelCache _channelCache;
     private readonly LiveScanCoordinator _liveScanCoordinator;
@@ -86,6 +87,7 @@ public sealed class DetectionManager : BackgroundService
         ILibraryManager libraryManager,
         IServiceProvider serviceProvider,
         ComskipRunner runner,
+        ScaledCopy copies,
         DetectionStore store,
         RecordingChannelCache channelCache,
         LiveScanCoordinator liveScanCoordinator,
@@ -105,6 +107,7 @@ public sealed class DetectionManager : BackgroundService
         _libraryManager = libraryManager;
         _serviceProvider = serviceProvider;
         _runner = runner;
+        _copies = copies;
         _store = store;
         _channelCache = channelCache;
         _liveScanCoordinator = liveScanCoordinator;
@@ -1328,6 +1331,7 @@ public sealed class DetectionManager : BackgroundService
         }
 
         ComskipRunResult result;
+        string? analysed = null; // the scaled copy Comskip read, when it read one
         if (harvestedEdlPath is not null)
         {
             result = new ComskipRunResult(ComskipOutcome.Ran, harvestedEdlPath, string.Empty);
@@ -1346,14 +1350,18 @@ public sealed class DetectionManager : BackgroundService
         }
         else
         {
-            _logger.LogInformation("Running Comskip on {Path}", item.Path);
+            // A copy scaled down on the GPU when one is asked for (Analysis height): Comskip
+            // reads it in place of the recording, and its breaks fall at the recording's times.
+            job.Stage = "copy";
+            analysed = await _copies.PrepareAsync(item.Path, cfg.WorkDirectory, cfg, TimeSpan.FromMinutes(Math.Max(1, cfg.PerFileTimeoutMinutes)), ct).ConfigureAwait(false);
+            _logger.LogInformation("Running Comskip on {Path}", analysed ?? item.Path);
             job.Stage = "comskip";
             job.ComskipStartedUtc = DateTime.UtcNow;
             result = await _runner.RunAsync(
                 cfg.ComskipPath,
                 cfg.ComskipIniPath,
                 cfg.WorkDirectory,
-                item.Path,
+                analysed ?? item.Path,
                 cfg.PerFileTimeoutMinutes,
                 ct,
                 pid =>
@@ -1366,6 +1374,7 @@ public sealed class DetectionManager : BackgroundService
             job.Resume(); // only if it was paused when Comskip ended (it can't, but never leave it marked so)
             job.Pid = null;
             job.ComskipActive.Stop();
+            ScaledCopy.Delete(analysed);
         }
 
         job.Stage = "saving";
