@@ -82,6 +82,17 @@
     return { markerContainer: markerContainer, video: video };
   }
 
+  // Media source id -> promise of whether it is a library item, asked once per id.
+  var sourceIsItem = {};
+
+  function isLibraryItem(apiClient, id) {
+    if (!(id in sourceIsItem)) {
+      sourceIsItem[id] = apiClient.getJSON(apiClient.getUrl('Items/' + id))
+        .then(function () { return true; }, function () { return false; });
+    }
+    return sourceIsItem[id];
+  }
+
   function getNowPlayingItemId(apiClient) {
     return apiClient.getSessions({ deviceId: apiClient.deviceId() })
       .then(function (sessions) {
@@ -95,8 +106,15 @@
         // stream dropped) is one item with its pieces as versions, and its id is the first,
         // finished piece's. A version's own id leads to its own file, so the piece still being
         // recorded gets its live breaks. Live TV's stream ids aren't item ids; keep the item.
+        // Neither is the media source of a recording opened while it was being recorded: once
+        // it finishes, its breaks are the item's segments, which that id never finds, so a
+        // source that isn't a library item gives way to the item.
+        var item = mine.NowPlayingItem.Id;
         var source = mine.PlayState && mine.PlayState.MediaSourceId;
-        return source && /^[0-9a-f]{32}$/i.test(source) ? source : mine.NowPlayingItem.Id;
+        if (!source || !/^[0-9a-f]{32}$/i.test(source) || source === item) {
+          return item;
+        }
+        return isLibraryItem(apiClient, source).then(function (yes) { return yes ? source : item; });
       })
       .catch(function (err) {
         log('getSessions failed: ' + err);
