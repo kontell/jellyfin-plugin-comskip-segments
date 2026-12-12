@@ -42,6 +42,9 @@ public sealed class ScaledCopy
     /// <summary>The folder under the work directory that holds the copies.</summary>
     public const string FolderName = "scaled";
 
+    /// <summary>How long a copy that follows a recording may take to write its first bytes before it counts as failed.</summary>
+    private static readonly TimeSpan StartCheck = TimeSpan.FromSeconds(15);
+
     /// <summary>How far a copy may fall short of the recording and still stand in for it, in seconds.</summary>
     public const double CoverSlackSeconds = 10;
 
@@ -124,11 +127,48 @@ public sealed class ScaledCopy
             return copy;
         }
 
-        var started = Stopwatch.StartNew();
-        using var process = Start(source, copy, height, original, hdr, null, out var tail);
+        foreach (var tonemap in hdr ? new[] { true, false } : new[] { false })
+        {
+            var started = Stopwatch.StartNew();
+            var (made, code, tail) = await MakeAsync(source, copy, height, original, tonemap, timeout, cancellationToken).ConfigureAwait(false);
+            if (made)
+            {
+                _logger.LogInformation(
+                    "Made a {Height}p copy of {Media}{Hdr} in {Elapsed:mm\\:ss}",
+                    height,
+                    source,
+                    tonemap ? ", tone mapped from HDR," : hdr ? " without tone mapping" : string.Empty,
+                    started.Elapsed);
+                return copy;
+            }
+
+            if (code is null)
+            {
+                return null; // timed out, or ffmpeg could not be started: said so already
+            }
+
+            if (tonemap)
+            {
+                // Jellyfin's tone mapping on this server failed (for one, Intel's OpenCL path with no
+                // OpenCL runtime): a copy only scaled down still spares Comskip most of the work.
+                _logger.LogWarning("The tone mapped {Height}p copy of {Media} failed (exit code {Code}); making one without tone mapping. {Tail}", height, source, code, tail);
+            }
+            else
+            {
+                _logger.LogWarning("The {Height}p copy of {Media} failed (exit code {Code}); analysing the recording itself. {Tail}", height, source, code, tail);
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>One attempt at a copy of a finished recording: whether it covers the recording, ffmpeg's exit code (null when it timed out or did not start), and its output's end.</summary>
+    private async Task<(bool Made, int? Code, string Tail)> MakeAsync(string source, string copy, int height, MediaSourceInfo original, bool tonemap, TimeSpan timeout, CancellationToken cancellationToken)
+    {
+        using var process = Start(source, copy, height, original, tonemap, null, out var tail);
         if (process is null)
         {
-            return null;
+            return (false, null, string.Empty);
         }
 
         try
@@ -147,24 +187,17 @@ public sealed class ScaledCopy
             }
 
             _logger.LogWarning("The {Height}p copy of {Media} timed out after {Timeout}; analysing the recording itself", height, source, timeout);
-            return null;
+            return (false, null, tail.ToString());
         }
 
         var made = process.ExitCode == 0 ? await ProbeAsync(copy, cancellationToken).ConfigureAwait(false) : null;
-        if (!Covers(Seconds(original), Seconds(made)))
+        if (Covers(Seconds(original), Seconds(made)))
         {
-            _logger.LogWarning("The {Height}p copy of {Media} failed (exit code {Code}); analysing the recording itself. {Tail}", height, source, process.ExitCode, tail);
-            Delete(copy);
-            return null;
+            return (true, 0, string.Empty);
         }
 
-        _logger.LogInformation(
-            "Made a {Height}p copy of {Media}{Hdr} in {Elapsed:mm\\:ss}",
-            height,
-            source,
-            hdr ? ", tone mapped from HDR," : string.Empty,
-            started.Elapsed);
-        return copy;
+        Delete(copy);
+        return (false, process.ExitCode, tail.ToString());
     }
 
     /// <summary>
@@ -189,14 +222,42 @@ public sealed class ScaledCopy
         }
 
         var copy = CopyPath(workDir, source);
-        var process = Start(source, copy, height, original, hdr, stall, out var tail);
-        if (process is null)
+        foreach (var tonemap in hdr ? new[] { true, false } : new[] { false })
         {
-            return null;
+            var process = Start(source, copy, height, original, tonemap, stall, out var tail);
+            if (process is null)
+            {
+                return null;
+            }
+
+            // A pipeline the server can't run fails within moments: wait for the first of the copy.
+            var deadline = DateTime.UtcNow + StartCheck;
+            while (DateTime.UtcNow < deadline && !process.HasExited && !HasBytes(copy))
+            {
+                await Task.Delay(250, cancellationToken).ConfigureAwait(false);
+            }
+
+            if (!process.HasExited)
+            {
+                _logger.LogInformation(
+                    "Making a {Height}p copy of {Media} as it records{Hdr}",
+                    height,
+                    source,
+                    tonemap ? ", tone mapped from HDR" : hdr ? ", without tone mapping" : string.Empty);
+                return new Following(process, tail, copy);
+            }
+
+            _logger.LogWarning(
+                tonemap ? "The tone mapped {Height}p copy of {Media} failed (exit code {Code}); making one without tone mapping. {Tail}" : "The {Height}p copy of {Media} failed (exit code {Code}); reading the recording itself. {Tail}",
+                height,
+                source,
+                process.ExitCode,
+                tail);
+            process.Dispose();
+            Delete(copy);
         }
 
-        _logger.LogInformation("Making a {Height}p copy of {Media} as it records{Hdr}", height, source, hdr ? ", tone mapped from HDR" : string.Empty);
-        return new Following(process, tail, copy);
+        return null;
     }
 
     /// <summary>Deletes a copy, when there is one.</summary>
@@ -244,11 +305,23 @@ public sealed class ScaledCopy
         }
     }
 
+    private static bool HasBytes(string path)
+    {
+        try
+        {
+            return new FileInfo(path).Length > 0;
+        }
+        catch (IOException)
+        {
+            return false;
+        }
+    }
+
     private static double? Seconds(MediaSourceInfo? info)
         => info?.RunTimeTicks is > 0 ? TimeSpan.FromTicks(info.RunTimeTicks.Value).TotalSeconds : null;
 
     /// <summary>The ffmpeg arguments for a copy, from Jellyfin's encoding helper; null without hardware acceleration.</summary>
-    private string? Arguments(string source, string copy, int height, MediaSourceInfo original, bool hdr, TimeSpan? follow)
+    private string? Arguments(string source, string copy, int height, MediaSourceInfo original, bool tonemap, TimeSpan? follow)
     {
         var shared = _services.GetRequiredService<IConfigurationManager>().GetEncodingOptions();
         if (shared.HardwareAccelerationType == HardwareAccelerationType.none)
@@ -263,10 +336,8 @@ public sealed class ScaledCopy
 
         // A copy: changing the server's own instance would change every transcode.
         var options = JsonSerializer.Deserialize<EncodingOptions>(JsonSerializer.Serialize(shared))!;
-        if (hdr)
-        {
-            options.EnableTonemapping = true; // Comskip needs SDR whatever playback does
-        }
+        // Comskip needs SDR whatever playback does; the copy without it is the fallback.
+        options.EnableTonemapping = tonemap;
 
         var helper = _services.GetRequiredService<EncodingHelper>();
         var state = new EncodingJobInfo(TranscodingJobType.Progressive)
@@ -301,13 +372,13 @@ public sealed class ScaledCopy
             "\"" + copy + "\"");
     }
 
-    private Process? Start(string source, string copy, int height, MediaSourceInfo original, bool hdr, TimeSpan? follow, out OutputTail tail)
+    private Process? Start(string source, string copy, int height, MediaSourceInfo original, bool tonemap, TimeSpan? follow, out OutputTail tail)
     {
         tail = new OutputTail();
         string? arguments;
         try
         {
-            arguments = Arguments(source, copy, height, original, hdr, follow);
+            arguments = Arguments(source, copy, height, original, tonemap, follow);
         }
         catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or NullReferenceException)
         {
