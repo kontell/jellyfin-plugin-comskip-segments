@@ -27,8 +27,10 @@ namespace Jellyfin.Plugin.ComskipSegments.Detection;
 /// late that scan comes (a backstop or Media Segment Scan days later, a re-scan). An entry
 /// whose file is gone is kept for <see cref="MaxAge"/>, so that a recording moved
 /// elsewhere (JellyDVR Space, by hand) takes it along: looked up at its new path, it finds
-/// the entry of a missing file with the same name. A video no timer was seen for, such as
-/// a programme saved from an IPTV catchup archive, can name its channel in its nfo
+/// the entry of a missing file with the same name. One whose recording is only out of reach,
+/// on a share that didn't mount, is kept however long (<see cref="GoneRecordings"/>). A video
+/// no timer was seen for, such as a programme saved from an IPTV catchup archive, can name
+/// its channel in its nfo
 /// (<c>&lt;channel&gt;</c>, and optionally <c>&lt;channelnumber&gt;</c>), which is read
 /// the first time the channel is asked for. Admins can set or forget it through the API.
 /// </summary>
@@ -190,8 +192,8 @@ public sealed class RecordingChannelCache
 
     private static string Normalize(string path) => path.Trim();
 
-    /// <summary>An entry is kept while its recording exists, and for <see cref="MaxAge"/> after it was written otherwise.</summary>
-    private static bool Keep(KeyValuePair<string, Entry> kv) => kv.Value.CapturedUtc >= DateTime.UtcNow - MaxAge || File.Exists(kv.Key);
+    /// <summary>An entry is kept unless its recording is gone (<see cref="GoneRecordings"/>), and for <see cref="MaxAge"/> after it was written even then.</summary>
+    private static bool Keep(KeyValuePair<string, Entry> kv) => kv.Value.CapturedUtc >= DateTime.UtcNow - MaxAge || !GoneRecordings.IsGone(kv.Key);
 
     private ConcurrentDictionary<string, Entry> Load()
     {

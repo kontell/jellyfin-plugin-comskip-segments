@@ -40,6 +40,18 @@ public sealed class RecordingChannelCacheTests : IDisposable
     }
 
     [Fact]
+    public void KeepsAnOldEntryWhoseShareDidNotMount()
+    {
+        Directory.CreateDirectory(Path.Combine(_root, "share")); // the empty mount point
+        var away = Path.Combine(_root, "share", "Show", "Show.ts");
+        WriteCache((away, "RTE One", DateTime.UtcNow.AddDays(-4)));
+
+        var cache = NewCache();
+        cache.Set(Recording("dvr/Other", "Other.ts"), new ChannelResolver.ChannelInfo("RTE One", null));
+        Assert.Contains("Show.ts", File.ReadAllText(CacheFile), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void ReadsTheChannelTheNfoNames()
     {
         var recording = Recording("dvr/Catchup", "Catchup.ts", "<movie><title>Catchup</title><channel> RTE One </channel><channelnumber>2</channelnumber></movie>");
