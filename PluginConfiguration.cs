@@ -82,10 +82,10 @@ public class PluginConfiguration : BasePluginConfiguration
     /// With live scans on, store the breaks the live Comskip has found so far as Jellyfin
     /// Commercial segments while the recording is still being written, so a client that
     /// reads Jellyfin's own segments can skip them before the recording finishes. The
-    /// final result replaces them once the recording settles. On by default because a
-    /// live scan whose findings nobody can use until the end is only a faster post-scan.
+    /// final result replaces them once the recording settles. Off by default: each change to
+    /// the breaks refreshes the item while it records, which a server should choose.
     /// </summary>
-    public bool PublishLiveSegments { get; set; } = true;
+    public bool PublishLiveSegments { get; set; }
 
     /// <summary>
     /// How often, in hours, the "Scan library for commercials (Comskip)" task runs on
