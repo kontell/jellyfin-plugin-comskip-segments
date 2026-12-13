@@ -81,7 +81,7 @@ public sealed class FrameDataTests : IDisposable
         var keptFolder = FrameData.Keep(DataFolder, kept, edl, ini, NullLogger.Instance)!;
         var (gone, edl2, ini2) = ScanOutput("Gone", withLogo: false);
         var goneFolder = FrameData.Keep(DataFolder, gone, edl2, ini2, NullLogger.Instance)!;
-        File.Delete(gone);
+        Directory.Delete(Path.GetDirectoryName(gone)!, recursive: true); // deleted with its folder
         var unnamed = Directory.CreateDirectory(Path.Combine(DataFolder, FrameData.FolderName, "unnamed")).FullName;
 
         FrameData.Sweep(DataFolder, NullLogger.Instance);
@@ -89,6 +89,22 @@ public sealed class FrameDataTests : IDisposable
         Assert.True(Directory.Exists(keptFolder));
         Assert.False(Directory.Exists(goneFolder));
         Assert.False(Directory.Exists(unnamed));
+    }
+
+    [Fact]
+    public void SweepLeavesTheFoldersOfRecordingsOnAShareThatDidNotMount()
+    {
+        var share = Directory.CreateDirectory(Path.Combine(_root, "share")).FullName;
+        var media = Path.Combine(share, "Show", "Show.ts");
+        Directory.CreateDirectory(Path.GetDirectoryName(media)!);
+        File.WriteAllBytes(media, new byte[] { 0x47 });
+        var (_, edl, ini) = ScanOutput("Show", withLogo: false);
+        var folder = FrameData.Keep(DataFolder, media, edl, ini, NullLogger.Instance)!;
+        Directory.Delete(Path.Combine(share, "Show"), recursive: true); // the share is away: its mount point is empty
+
+        FrameData.Sweep(DataFolder, NullLogger.Instance);
+
+        Assert.True(Directory.Exists(folder));
     }
 
     /// <summary>A recording and what a Comskip run with output_framearray left in the work folder.</summary>

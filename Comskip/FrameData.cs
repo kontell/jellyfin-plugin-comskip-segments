@@ -13,7 +13,8 @@ namespace Jellyfin.Plugin.ComskipSegments.Comskip;
 /// and Comskip's own <c>.edl</c>, in <c>&lt;data&gt;/comskip-segments/frames/&lt;recording&gt;</c>.
 /// Given the <c>.csv</c> instead of the video, Comskip analyses the recording again without
 /// decoding it, in seconds, so an ini change can be tried on past recordings cheaply. A
-/// re-scan replaces a recording's folder, and a folder whose recording is gone is deleted.
+/// re-scan replaces a recording's folder, and a folder whose recording is gone is deleted: not one
+/// whose recording is only out of reach, on a share that didn't mount (<see cref="GoneRecordings"/>).
 /// </summary>
 public static class FrameData
 {
@@ -77,7 +78,7 @@ public static class FrameData
         }
     }
 
-    /// <summary>Deletes the folders whose recording is gone.</summary>
+    /// <summary>Deletes the folders whose recording is gone (<see cref="GoneRecordings"/>).</summary>
     public static void Sweep(string dataFolder, ILogger logger)
     {
         var root = Path.Combine(dataFolder, FolderName);
@@ -92,7 +93,7 @@ public static class FrameData
             {
                 var named = Path.Combine(folder, RecordingFile);
                 var recording = File.Exists(named) ? File.ReadAllText(named).Trim() : null;
-                if (recording is null || !File.Exists(recording))
+                if (recording is null || GoneRecordings.IsGone(recording))
                 {
                     Directory.Delete(folder, recursive: true);
                     logger.LogInformation("Deleted the frame data of {Recording}, which is gone", recording ?? folder);
