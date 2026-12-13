@@ -191,7 +191,10 @@ public sealed class LiveSegmentPublisher : BackgroundService
             return;
         }
 
-        var unchanged = _published.TryGetValue(path, out var last) && last.SequenceEqual(breaks);
+        // Within the tolerance: Comskip can move a break it found by a frame or two as the
+        // recording grows, and storing that every poll only refreshes the item for nothing.
+        // The list kept is the one last stored, so a slow drift is stored once it adds up.
+        var unchanged = _published.TryGetValue(path, out var last) && SameBreaks(last, breaks, RowToleranceTicks);
         if (breaks.Count == 0 && (unchanged || last is null))
         {
             _published[path] = breaks;
@@ -222,13 +225,28 @@ public sealed class LiveSegmentPublisher : BackgroundService
         _published[path] = breaks;
         if (unchanged)
         {
-            _logger.LogInformation("Put back {Count} commercial break(s) found so far in {Path} after Jellyfin cleared them", breaks.Count, item.Path);
+            _logger.LogInformation("Put back {Count} commercial break(s) found so far in {Path} after Jellyfin cleared them: {Breaks}", breaks.Count, item.Path, Spans(breaks));
         }
         else
         {
-            _logger.LogInformation("Stored {Count} commercial break(s) found so far in {Path}", breaks.Count, item.Path);
+            _logger.LogInformation("Stored {Count} commercial break(s) found so far in {Path}: {Breaks}", breaks.Count, item.Path, Spans(breaks));
         }
     }
+
+    /// <summary>
+    /// Whether <paramref name="published"/> and <paramref name="breaks"/> are the same breaks:
+    /// as many, each start and end within <paramref name="toleranceTicks"/> of the other's.
+    /// </summary>
+    public static bool SameBreaks(IReadOnlyList<CommercialBreak>? published, IReadOnlyList<CommercialBreak> breaks, long toleranceTicks)
+        => published is not null
+            && published.Count == breaks.Count
+            && published.Zip(breaks).All(p => Math.Abs(p.First.StartTicks - p.Second.StartTicks) <= toleranceTicks
+                && Math.Abs(p.First.EndTicks - p.Second.EndTicks) <= toleranceTicks);
+
+    private static string Spans(IReadOnlyList<CommercialBreak> breaks)
+        => breaks.Count == 0
+            ? "none"
+            : string.Join(", ", breaks.Select(b => string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{b.StartTicks / (double)TimeSpan.TicksPerSecond:F1}–{b.EndTicks / (double)TimeSpan.TicksPerSecond:F1}")));
 
     /// <summary>
     /// Ask the library to look at <paramref name="path"/>, so the recording gets an item
