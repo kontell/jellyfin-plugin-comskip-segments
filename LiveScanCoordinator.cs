@@ -50,6 +50,26 @@ namespace Jellyfin.Plugin.ComskipSegments.Detection;
 /// pass, up to <see cref="MaxRestarts"/> times per recording; the restarted process
 /// re-reads the file from the start, so until it has caught up its list is a prefix,
 /// and breaks already known beyond that prefix are kept rather than withdrawn.
+///
+/// That live list is Comskip's own, which clusters black frames only: on a broadcast
+/// whose breaks have no black frames (UK sports feeds, for one) it reports almost
+/// nothing until the final pass. A Comskip built with the <c>live_master_interval</c>
+/// change (github.com/kontell/Comskip, branch comseg) also runs its full analysis every
+/// N seconds of content, one at a time, in a forked child that writes
+/// <c>&lt;base&gt;.master.edl</c> beside the live list. The live job alone is given that
+/// key, through a copy of the ini written for it, so the finished-file scans never fork.
+/// When a pass written by this job exists it is the answer, after
+/// <see cref="LiveBreakTracker"/>: a break counts once two consecutive passes report it,
+/// its end follows the latest pass while the break is on air, it is withdrawn only after
+/// two passes without it, and breaks under <see cref="MinPeriodicBreakSeconds"/> are left
+/// to the final pass. Until two passes are in, the answer is what was known before
+/// (nothing, for a new recording), which is what tells "not confirmed yet" from
+/// "confirmed none". A process started again after a restart carries on from the breaks
+/// the analyses had confirmed. A job that wrote passes is not harvested as the final
+/// result, because its last pass is up to N seconds stale and ends inside a break on air
+/// are provisional; the full scan after the recording settles is the final word, unless
+/// the job finished with the whole file and ran Comskip's own final pass. Stock Comskip
+/// ignores the key and never writes the file.
 /// </summary>
 public sealed class LiveScanCoordinator : IDisposable
 {
@@ -72,6 +92,29 @@ public sealed class LiveScanCoordinator : IDisposable
     // the whole picture: at harvest to be trusted, and while recording to be allowed to
     // withdraw breaks already known (a restarted process starts from the beginning).
     private const double MinHarvestProgress = 0.97;
+
+    /// <summary>Consecutive periodic passes a break must appear in before it is answered.</summary>
+    private const int ConfirmPasses = 2;
+
+    /// <summary>
+    /// How many of the latest passes' ends a break's end is the least of (see
+    /// <see cref="LiveBreakTracker"/>): a viewer close to live gets fewer skips of a break still
+    /// on air, and none loses the programme after one.
+    /// </summary>
+    private const int ConfirmEndPasses = 3;
+
+    /// <summary>
+    /// Shortest break answered from the periodic analysis. The final pass applies the
+    /// ini's min_commercialbreak; a pass over a growing file can report shorter ones (a
+    /// 7.8 s "break" at the very start of a recording, seen live, that the final pass
+    /// dropped). The tracker keeps a shorter one as a candidate, so one that grows is
+    /// answered as soon as it is long enough.
+    /// </summary>
+    private const double MinPeriodicBreakSeconds = 20;
+
+    private const string LiveIniSuffix = ".live.ini";
+    private const string MasterEdlSuffix = ".master.edl";
+    private const string MasterTmpEdlSuffix = ".master.tmp.edl";
 
     private readonly ILogger<LiveScanCoordinator> _logger;
     private readonly IServiceProvider _serviceProvider;
@@ -146,6 +189,17 @@ public sealed class LiveScanCoordinator : IDisposable
         {
             Directory.CreateDirectory(workDir);
             ComskipRunner.ClearOldOutput(workDir, mediaPath, _logger);
+            var baseName = Path.GetFileNameWithoutExtension(mediaPath);
+
+            // A previous recording with the same base name may have left its passes here,
+            // and they would read as this job's. The work directory is shared and the
+            // normal cleanup never removed them.
+            foreach (var leftover in new[] { Path.Combine(workDir, baseName + MasterEdlSuffix), Path.Combine(workDir, baseName + MasterTmpEdlSuffix) })
+            {
+                File.Delete(leftover);
+            }
+
+            iniPath = LiveIni(iniPath, Path.Combine(workDir, baseName + LiveIniSuffix));
 
             var psi = new ProcessStartInfo
             {
@@ -174,9 +228,8 @@ public sealed class LiveScanCoordinator : IDisposable
             process.BeginOutputReadLine();
             process.BeginErrorReadLine();
 
-            var baseName = Path.GetFileNameWithoutExtension(mediaPath);
             var edlPath = Path.Combine(workDir, baseName + ".edl");
-            var job = new LiveJob(process, edlPath, DateTime.UtcNow, log);
+            var job = new LiveJob(process, edlPath, Path.Combine(workDir, baseName + MasterEdlSuffix), DateTime.UtcNow, log);
 
             if (!_jobs.TryAdd(key, job))
             {
@@ -211,7 +264,9 @@ public sealed class LiveScanCoordinator : IDisposable
     /// the whole file answers from its complete list until it is harvested. With no job
     /// tracked (between a self-exit and the restart, before the starter's first pass after a
     /// server restart, or between the harvest and the final result) the previous answer
-    /// stands until <see cref="ForgetLiveBreaks"/>. Null when nothing is known.
+    /// stands until <see cref="ForgetLiveBreaks"/>. With a Comskip that writes the periodic
+    /// full analysis, a tracked job answers from that instead, confirmed across passes (see
+    /// class remarks). Null when nothing is known.
     /// </summary>
     public async Task<IReadOnlyList<CommercialBreak>?> GetLiveBreaksAsync(string mediaPath, CancellationToken cancellationToken)
     {
@@ -258,12 +313,65 @@ public sealed class LiveScanCoordinator : IDisposable
             return last; // gave up part-way: PruneStale drops it and the starter brings it back
         }
 
+        var padding = Plugin.Instance?.Configuration.PaddingSeconds ?? 0;
+        if (!finished && PeriodicPassWritten(job) is { } written)
+        {
+            IReadOnlyList<CommercialBreak> confirmed;
+            lock (job.Gate) // the provider, the publisher and the badges ask at once: each pass counts once
+            {
+                if (job.Tracker is null)
+                {
+                    job.Tracker = new LiveBreakTracker(ConfirmPasses, MinPeriodicBreakSeconds, ConfirmEndPasses);
+                    if (known is { Periodic: true })
+                    {
+                        // Started again after a restart: carry on from what the analyses had
+                        // confirmed. Until the new process has caught up, its analyses cover
+                        // only part of what the previous one had read and replay the provisional
+                        // ends it went through on the way (cut short at its edge, then past the
+                        // real end), so they are passed over and the previous answer stands.
+                        job.Tracker.Seed(known.Breaks);
+                        job.CatchingUpFromSeed = true;
+                    }
+                }
+
+                if (written > job.LastPassUtc && TryReadStable(job.MasterEdlPath, out var passText))
+                {
+                    var catchingUp = ReadProgress(job.Process.Id, mediaPath) is < MinHarvestProgress;
+                    if (job.CatchingUpFromSeed && catchingUp)
+                    {
+                        // replaying what the previous process already judged: passed over
+                    }
+                    else
+                    {
+                        job.CatchingUpFromSeed = false;
+                        job.Tracker.Observe(EdlParser.ParseLines(passText.Split('\n'), padding), catchingUp);
+                    }
+
+                    job.LastPassUtc = written;
+                }
+
+                if (job.Tracker.Passes < ConfirmPasses)
+                {
+                    return last; // not confirmed yet: what was known stands
+                }
+
+                confirmed = job.Tracker.Confirmed;
+            }
+
+            Remember(key, last, confirmed, periodic: true);
+            return confirmed;
+        }
+
+        if (!finished && known is { Periodic: true })
+        {
+            return last; // a process started again: its live list does not replace the analyses' answer before its first pass
+        }
+
         if (!TryReadStable(job.EdlPath, out var text))
         {
             return last;
         }
 
-        var padding = Plugin.Instance?.Configuration.PaddingSeconds ?? 0;
         var pass = EdlParser.ParseLines(text.Split('\n'), padding);
         if (pass.Count == 0 && last is { Count: > 0 })
         {
@@ -279,13 +387,20 @@ public sealed class LiveScanCoordinator : IDisposable
             result = pass.Concat(last.Where(b => b.StartTicks > reach)).OrderBy(b => b.StartTicks).ToList();
         }
 
-        if (last is null || !last.SequenceEqual(result))
+        // A job that finished with the file read its whole length, so its own .edl stands where its
+        // analyses' answer stood: kept as theirs, a process started again when the file grows
+        // carries on from it instead of answering afresh from its first analyses.
+        Remember(key, last, result, periodic: finished && known is { Periodic: true });
+        return result;
+    }
+
+    private void Remember(string key, IReadOnlyList<CommercialBreak>? last, IReadOnlyList<CommercialBreak> result, bool periodic)
+    {
+        if (last is null || !last.SequenceEqual(result) || _answers.TryGetValue(key, out var known) && known.Periodic != periodic)
         {
-            _answers[key] = new LiveAnswer(result, DateTime.UtcNow);
+            _answers[key] = new LiveAnswer(result, DateTime.UtcNow, periodic);
             SaveAnswers();
         }
-
-        return result;
     }
 
     /// <summary>Comskip's times moved onto the file's clock, as the final scan's are.</summary>
@@ -349,6 +464,55 @@ public sealed class LiveScanCoordinator : IDisposable
         }
     }
 
+    /// <summary>When this job's Comskip has written a periodic pass: its write time; else null. A file older than the job is a leftover.</summary>
+    private static DateTime? PeriodicPassWritten(LiveJob job)
+    {
+        try
+        {
+            var info = new FileInfo(job.MasterEdlPath);
+            return info.Exists && info.LastWriteTimeUtc >= job.StartedUtc ? info.LastWriteTimeUtc : null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// The ini the live process runs with, written beside the job's outputs: the configured
+    /// one with live_tv_follow=1, and live_master_interval when the periodic analysis is
+    /// wanted. live_tv_follow makes Comskip wait at the end of the growing file instead of
+    /// closing it, reopening it and seeking back, a seek that can land past frames it never
+    /// decodes (8% of a rugby broadcast's frames, in 114 gaps); stock Comskip ignores it, as
+    /// it does live_master_interval. Only the live process gets the keys; the finished-file
+    /// scans keep the configured ini, so a Comskip that honours live_master_interval does not
+    /// fork passes nobody reads during a full scan. Comskip takes the first place a key
+    /// appears, a comment included, so every line that names one of these keys is replaced.
+    /// </summary>
+    private string LiveIni(string iniPath, string liveIniPath)
+    {
+        var keys = new List<(string Key, int Value)> { ("live_tv_follow", 1) };
+        var interval = Plugin.Instance?.Configuration.LiveAnalysisIntervalSeconds ?? 0;
+        if (interval > 0)
+        {
+            keys.Add(("live_master_interval", interval));
+        }
+
+        try
+        {
+            var lines = File.ReadAllLines(iniPath)
+                .Where(l => !keys.Any(k => l.Contains(k.Key + "=", StringComparison.Ordinal)))
+                .Concat(keys.Select(k => $"{k.Key}={k.Value}"));
+            File.WriteAllLines(liveIniPath, lines);
+            return liveIniPath;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogWarning(ex, "Could not write the live ini beside {Ini}; the live scan runs with the configured ini", iniPath);
+            return iniPath;
+        }
+    }
+
     /// <summary>
     /// Hold this around a live publish, and around <see cref="TryHarvest"/>, so neither
     /// overlaps the other; re-check <see cref="IsTracking"/> inside it before publishing.
@@ -361,7 +525,8 @@ public sealed class LiveScanCoordinator : IDisposable
 
     /// <summary>
     /// How far (0-1) the live Comskip process has read into the recording, from the kernel's
-    /// file offset for its open handle (/proc/pid/fdinfo); null when it can't be told
+    /// file offset for its open handle (/proc/pid/fdinfo) and the bytes it has read
+    /// (/proc/pid/io), whichever is less; null when it can't be told
     /// (not Linux, file not open, no access), in which case the result is used as before.
     /// </summary>
     private double? ReadProgress(int pid, string mediaPath)
@@ -390,7 +555,23 @@ public sealed class LiveScanCoordinator : IDisposable
                 }
             }
 
-            return position is null ? null : Math.Min(1.0, (double)position.Value / size);
+            if (position is null)
+            {
+                return null;
+            }
+
+            // Reading with live_tv_follow, the descriptor's position shows the end of the file
+            // however far Comskip has got. The bytes the process has read bound it too (they
+            // only run ahead of the position otherwise: the probe at the start, re-reads after
+            // a reopen), so the smaller of the two is the progress.
+            var read = File.ReadLines($"/proc/{pid}/io")
+                .FirstOrDefault(l => l.StartsWith("rchar:", StringComparison.Ordinal));
+            if (read is not null && long.TryParse(read.AsSpan(6).Trim(), out var bytesRead))
+            {
+                position = Math.Min(position.Value, bytesRead);
+            }
+
+            return Math.Min(1.0, (double)position.Value / size);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -525,6 +706,17 @@ public sealed class LiveScanCoordinator : IDisposable
         if (finishedFile)
         {
             _logger.LogInformation("Live Comskip scan for {Path} read the whole recording and finished on its own", mediaPath);
+        }
+
+        if (job.Tracker is not null && !finishedFile)
+        {
+            // The periodic analysis served the recording while it was in progress; its
+            // last pass is not the final word (see class remarks), the full scan is. A job
+            // that finished with the whole file ran Comskip's own final pass, which is.
+            _logger.LogInformation(
+                "Live Comskip scan for {Path} ran the periodic full analysis while recording; running a full scan for the final result",
+                mediaPath);
+            return null;
         }
 
         if (progress is < MinHarvestProgress)
@@ -716,10 +908,27 @@ public sealed class LiveScanCoordinator : IDisposable
         public void Dispose() => _gate.Release();
     }
 
-    private sealed record LiveJob(Process Process, string EdlPath, DateTime StartedUtc, OutputTail Log);
+    private sealed record LiveJob(Process Process, string EdlPath, string MasterEdlPath, DateTime StartedUtc, OutputTail Log)
+    {
+        /// <summary>Held while the tracker is fed.</summary>
+        public object Gate { get; } = new();
 
-    /// <summary>The last answer for a recording, on Comskip's clock, and when it changed.</summary>
-    private sealed record LiveAnswer(IReadOnlyList<CommercialBreak> Breaks, DateTime UpdatedUtc);
+        /// <summary>The periodic passes seen so far, once this job's Comskip has written one.</summary>
+        public LiveBreakTracker? Tracker { get; set; }
+
+        /// <summary>Write time of the last pass fed to the tracker.</summary>
+        public DateTime LastPassUtc { get; set; }
+
+        /// <summary>The tracker started from the previous process's answer, and this process has not caught up yet.</summary>
+        public bool CatchingUpFromSeed { get; set; }
+    }
+
+    /// <summary>
+    /// The last answer for a recording, on Comskip's clock, and when it changed;
+    /// <paramref name="Periodic"/> when it came from the periodic analysis, so a tracker
+    /// started again after a restart can carry on from it.
+    /// </summary>
+    private sealed record LiveAnswer(IReadOnlyList<CommercialBreak> Breaks, DateTime UpdatedUtc, bool Periodic = false);
 
     /// <summary>How often a recording's live job has been started again, and when last.</summary>
     private readonly record struct Restarts(int Count, DateTime LastUtc);
