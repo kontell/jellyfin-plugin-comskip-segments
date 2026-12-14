@@ -1,8 +1,10 @@
 using System;
+using System.Collections.Concurrent;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.ComskipSegments.Configuration;
+using MediaBrowser.Controller.Library;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -37,12 +39,18 @@ public sealed class LiveScanStarter : BackgroundService
     private readonly ILogger<LiveScanStarter> _logger;
     private readonly IServiceProvider _serviceProvider;
     private readonly LiveScanCoordinator _coordinator;
+    private readonly ILibraryManager _libraryManager;
+
+    // Recordings already logged as left alone because their library turns the provider off.
+    private readonly ConcurrentDictionary<string, byte> _optedOut = new(StringComparer.Ordinal);
 
     public LiveScanStarter(
         ILogger<LiveScanStarter> logger,
         IServiceProvider serviceProvider,
-        LiveScanCoordinator coordinator)
+        LiveScanCoordinator coordinator,
+        ILibraryManager libraryManager)
     {
+        _libraryManager = libraryManager;
         _logger = logger;
         _serviceProvider = serviceProvider;
         _coordinator = coordinator;
@@ -115,6 +123,16 @@ public sealed class LiveScanStarter : BackgroundService
                     rec.Path, rec.Name, rec.ChannelName, rec.ChannelNumber, cfg, out var reason))
             {
                 _logger.LogDebug("Live scan skipped for {Path}: {Reason}", rec.Path, reason);
+                continue;
+            }
+
+            if (ProviderOptOut.IsTurnedOff(rec.Path, _libraryManager))
+            {
+                if (_optedOut.TryAdd(rec.Path, 0))
+                {
+                    _logger.LogInformation("Not starting a live scan of {Path}: its library has the Comskip provider turned off", rec.Path);
+                }
+
                 continue;
             }
 
