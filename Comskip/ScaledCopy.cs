@@ -2,6 +2,7 @@ using System;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -63,9 +64,16 @@ public sealed class ScaledCopy
     public static int Height(PluginConfiguration config)
         => config.AnalysisHeight > 0 ? Math.Clamp(config.AnalysisHeight, 240, 1080) : 0;
 
-    /// <summary>Where the copy of <paramref name="source"/> goes: the same file name, so Comskip's output is named as for the recording.</summary>
+    /// <summary>How long a copy may go unwritten before <see cref="Sweep"/> deletes it.</summary>
+    public static readonly TimeSpan SweepAge = TimeSpan.FromDays(1);
+
+    /// <summary>
+    /// Where the copy of <paramref name="source"/> goes: the same file name, so Comskip's output is
+    /// named as for the recording, in a folder of its own named as <see cref="FrameData.NameFor"/>
+    /// names it, so two recordings of the same name in different folders get a copy each.
+    /// </summary>
     public static string CopyPath(string workDir, string source)
-        => Path.Combine(workDir, FolderName, Path.GetFileName(source));
+        => Path.Combine(workDir, FolderName, FrameData.NameFor(source), Path.GetFileName(source));
 
     /// <summary>Recordings up to this tall and in SDR are analysed as they are, whatever the copy's height.</summary>
     public const int CopyAbove = 1080;
@@ -103,8 +111,17 @@ public sealed class ScaledCopy
     /// A copy of a finished recording when <paramref name="config"/> asks for one and the recording
     /// is taller or HDR: one made already (a live scan's) when it covers the recording, else a new
     /// one. Null when the recording is to be analysed as it is, including when the copy fails.
+    /// <paramref name="started"/> is given each ffmpeg's process id, so it can be paused, and with
+    /// <paramref name="activeTime"/> the timeout counts only the time ffmpeg has run.
     /// </summary>
-    public async Task<string?> PrepareAsync(string source, string workDir, PluginConfiguration config, TimeSpan timeout, CancellationToken cancellationToken)
+    public async Task<string?> PrepareAsync(
+        string source,
+        string workDir,
+        PluginConfiguration config,
+        TimeSpan timeout,
+        CancellationToken cancellationToken,
+        Action<int>? started = null,
+        Func<TimeSpan>? activeTime = null)
     {
         var height = Height(config);
         if (height == 0)
@@ -129,8 +146,8 @@ public sealed class ScaledCopy
 
         foreach (var tonemap in hdr ? new[] { true, false } : new[] { false })
         {
-            var started = Stopwatch.StartNew();
-            var (made, code, tail) = await MakeAsync(source, copy, height, original, tonemap, timeout, cancellationToken).ConfigureAwait(false);
+            var took = Stopwatch.StartNew();
+            var (made, code, tail) = await MakeAsync(source, copy, height, original, tonemap, timeout, started, activeTime, cancellationToken).ConfigureAwait(false);
             if (made)
             {
                 _logger.LogInformation(
@@ -138,7 +155,7 @@ public sealed class ScaledCopy
                     height,
                     source,
                     tonemap ? ", tone mapped from HDR," : hdr ? " without tone mapping" : string.Empty,
-                    started.Elapsed);
+                    took.Elapsed);
                 return copy;
             }
 
@@ -163,7 +180,16 @@ public sealed class ScaledCopy
     }
 
     /// <summary>One attempt at a copy of a finished recording: whether it covers the recording, ffmpeg's exit code (null when it timed out or did not start), and its output's end.</summary>
-    private async Task<(bool Made, int? Code, string Tail)> MakeAsync(string source, string copy, int height, MediaSourceInfo original, bool tonemap, TimeSpan timeout, CancellationToken cancellationToken)
+    private async Task<(bool Made, int? Code, string Tail)> MakeAsync(
+        string source,
+        string copy,
+        int height,
+        MediaSourceInfo original,
+        bool tonemap,
+        TimeSpan timeout,
+        Action<int>? started,
+        Func<TimeSpan>? activeTime,
+        CancellationToken cancellationToken)
     {
         using var process = Start(source, copy, height, original, tonemap, null, out var tail);
         if (process is null)
@@ -171,11 +197,25 @@ public sealed class ScaledCopy
             return (false, null, string.Empty);
         }
 
+        started?.Invoke(process.Id);
+        var clock = Stopwatch.StartNew();
+        var ran = activeTime ?? (() => clock.Elapsed);
         try
         {
+            // Timed on the time it actually ran, as Comskip is: a copy paused from the Queue tab isn't timed out.
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            timeoutCts.CancelAfter(timeout);
-            await process.WaitForExitAsync(timeoutCts.Token).ConfigureAwait(false);
+            var exited = process.WaitForExitAsync(timeoutCts.Token);
+            while (!exited.IsCompleted)
+            {
+                await Task.WhenAny(exited, Task.Delay(TimeSpan.FromSeconds(1), cancellationToken)).ConfigureAwait(false);
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!exited.IsCompleted && ran() > timeout)
+                {
+                    timeoutCts.Cancel();
+                }
+            }
+
+            await exited.ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -232,9 +272,19 @@ public sealed class ScaledCopy
 
             // A pipeline the server can't run fails within moments: wait for the first of the copy.
             var deadline = DateTime.UtcNow + StartCheck;
-            while (DateTime.UtcNow < deadline && !process.HasExited && !HasBytes(copy))
+            try
             {
-                await Task.Delay(250, cancellationToken).ConfigureAwait(false);
+                while (DateTime.UtcNow < deadline && !process.HasExited && !HasBytes(copy))
+                {
+                    await Task.Delay(250, cancellationToken).ConfigureAwait(false);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                Kill(process);
+                process.Dispose();
+                Delete(copy);
+                throw;
             }
 
             if (!process.HasExited)
@@ -260,7 +310,7 @@ public sealed class ScaledCopy
         return null;
     }
 
-    /// <summary>Deletes a copy, when there is one.</summary>
+    /// <summary>Deletes a copy and its folder, when there is one.</summary>
     public static void Delete(string? copy)
     {
         try
@@ -269,10 +319,64 @@ public sealed class ScaledCopy
             {
                 File.Delete(copy);
             }
+
+            if (Path.GetDirectoryName(copy) is { } folder
+                && Path.GetFileName(Path.GetDirectoryName(folder)) == FolderName
+                && Directory.Exists(folder)
+                && !Directory.EnumerateFileSystemEntries(folder).Any())
+            {
+                Directory.Delete(folder);
+            }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            // left for the next copy of the same recording to replace
+            // left for the next copy of the same recording to replace, or for the sweep
+        }
+    }
+
+    /// <summary>
+    /// Deletes the copies in <paramref name="workDir"/> not written to for <see cref="SweepAge"/>: a
+    /// live scan's whose scan after the recording never came (the recording deleted, or the setting
+    /// turned off meanwhile), or one a scan stopped by a server restart left. A copy being made is
+    /// written to every few seconds.
+    /// </summary>
+    public static void Sweep(string workDir, ILogger logger)
+    {
+        var root = Path.Combine(workDir, FolderName);
+        if (string.IsNullOrWhiteSpace(workDir) || !Directory.Exists(root))
+        {
+            return;
+        }
+
+        var cutoff = DateTime.UtcNow - SweepAge;
+        foreach (var entry in Directory.EnumerateFileSystemEntries(root))
+        {
+            try
+            {
+                var folder = Directory.Exists(entry);
+                var written = folder
+                    ? Directory.EnumerateFiles(entry, "*", SearchOption.AllDirectories).Select(File.GetLastWriteTimeUtc).DefaultIfEmpty(Directory.GetLastWriteTimeUtc(entry)).Max()
+                    : File.GetLastWriteTimeUtc(entry);
+                if (written >= cutoff)
+                {
+                    continue;
+                }
+
+                if (folder)
+                {
+                    Directory.Delete(entry, recursive: true);
+                }
+                else
+                {
+                    File.Delete(entry);
+                }
+
+                logger.LogInformation("Deleted the scaled copy {Copy}, unused since {Written:u}", entry, written);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                logger.LogDebug(ex, "Could not check or delete the scaled copy {Copy}", entry);
+            }
         }
     }
 
@@ -391,8 +495,8 @@ public sealed class ScaledCopy
             return null;
         }
 
+        Delete(copy); // a failed earlier attempt's (this deletes its folder too, so first)
         Directory.CreateDirectory(Path.GetDirectoryName(copy)!);
-        Delete(copy);
         var info = new ProcessStartInfo
         {
             FileName = _services.GetRequiredService<IMediaEncoder>().EncoderPath,
@@ -440,6 +544,9 @@ public sealed class ScaledCopy
     /// <summary>A copy being made from a recording still being written.</summary>
     public sealed class Following : IDisposable
     {
+        /// <summary>How long a copy may take to catch up with a recording that has ended.</summary>
+        public static readonly TimeSpan FinishLimit = TimeSpan.FromMinutes(3);
+
         private readonly Process _process;
         private readonly OutputTail _tail;
 
@@ -474,12 +581,13 @@ public sealed class ScaledCopy
 
         /// <summary>
         /// Once the recording has ended, waits for the copy to catch up, which shows as its file
-        /// no longer growing while ffmpeg waits at the recording's end, and then stops ffmpeg.
+        /// no longer growing while ffmpeg waits at the recording's end, for up to
+        /// <see cref="FinishLimit"/>, and then stops ffmpeg.
         /// </summary>
-        public async Task FinishAsync(TimeSpan limit, CancellationToken cancellationToken)
+        public async Task FinishAsync(CancellationToken cancellationToken)
         {
             var step = TimeSpan.FromSeconds(2);
-            var deadline = DateTime.UtcNow + limit;
+            var deadline = DateTime.UtcNow + FinishLimit;
             var still = TimeSpan.Zero;
             long last = -1;
             while (!HasExited && DateTime.UtcNow < deadline && still < TimeSpan.FromSeconds(10))

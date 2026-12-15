@@ -1,5 +1,6 @@
 using Jellyfin.Plugin.ComskipSegments.Comskip;
 using Jellyfin.Plugin.ComskipSegments.Configuration;
+using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 
 namespace Jellyfin.Plugin.ComskipSegments.Tests;
@@ -49,7 +50,75 @@ public class ScaledCopyTests
     [Fact]
     public void TheCopyKeepsTheRecordingsFileName()
     {
-        Assert.Equal(Path.Combine("/work", ScaledCopy.FolderName, "News 2026.ts"), ScaledCopy.CopyPath("/work", "/dvr/News/News 2026.ts"));
+        var copy = ScaledCopy.CopyPath("/work", "/dvr/News/News 2026.ts");
+        Assert.Equal("News 2026.ts", Path.GetFileName(copy));
+        Assert.Equal(Path.Combine("/work", ScaledCopy.FolderName), Path.GetDirectoryName(Path.GetDirectoryName(copy)));
+    }
+
+    [Fact]
+    public void RecordingsOfTheSameNameInDifferentFoldersGetACopyEach()
+    {
+        Assert.NotEqual(ScaledCopy.CopyPath("/work", "/dvr/BBC One/News.ts"), ScaledCopy.CopyPath("/work", "/dvr/RTÉ One/News.ts"));
+        Assert.Equal(ScaledCopy.CopyPath("/work", "/dvr/BBC One/News.ts"), ScaledCopy.CopyPath("/work", "/dvr/BBC One/News.ts"));
+    }
+
+    [Fact]
+    public void DeletingACopyDeletesItsFolder()
+    {
+        var work = Directory.CreateTempSubdirectory("csd-copy-").FullName;
+        try
+        {
+            var copy = ScaledCopy.CopyPath(work, "/dvr/News/News.ts");
+            Directory.CreateDirectory(Path.GetDirectoryName(copy)!);
+            File.WriteAllText(copy, "x");
+
+            ScaledCopy.Delete(copy);
+
+            Assert.False(Directory.Exists(Path.GetDirectoryName(copy)));
+            Assert.True(Directory.Exists(Path.Combine(work, ScaledCopy.FolderName)));
+        }
+        finally
+        {
+            Directory.Delete(work, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void TheSweepDeletesOnlyCopiesUnwrittenForADay()
+    {
+        var work = Directory.CreateTempSubdirectory("csd-sweep-").FullName;
+        try
+        {
+            var old = ScaledCopy.CopyPath(work, "/dvr/Old/Old.ts");
+            var fresh = ScaledCopy.CopyPath(work, "/dvr/Fresh/Fresh.ts");
+            var loose = Path.Combine(work, ScaledCopy.FolderName, "Loose.ts"); // where copies went before they had a folder each
+            foreach (var file in new[] { old, fresh, loose })
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+                File.WriteAllText(file, "x");
+            }
+
+            var longAgo = DateTime.UtcNow - ScaledCopy.SweepAge - TimeSpan.FromHours(1);
+            File.SetLastWriteTimeUtc(old, longAgo);
+            File.SetLastWriteTimeUtc(loose, longAgo);
+
+            ScaledCopy.Sweep(work, NullLogger.Instance);
+
+            Assert.False(Directory.Exists(Path.GetDirectoryName(old)));
+            Assert.False(File.Exists(loose));
+            Assert.True(File.Exists(fresh));
+        }
+        finally
+        {
+            Directory.Delete(work, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void TheSweepLeavesAWorkDirectoryWithoutCopiesAlone()
+    {
+        ScaledCopy.Sweep(string.Empty, NullLogger.Instance);
+        ScaledCopy.Sweep(Path.Combine(Path.GetTempPath(), "csd-none-" + Guid.NewGuid().ToString("N")), NullLogger.Instance);
     }
 
     [Theory]
