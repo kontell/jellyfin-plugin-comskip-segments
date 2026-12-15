@@ -25,6 +25,13 @@ public static class ComskipIni
         ("output_edl", 1),
     };
 
+    /// <summary>The keys that have Comskip leave its per-frame data and its logo file, for <see cref="FrameData"/> to keep.</summary>
+    public static IReadOnlyList<(string Key, int Value)> FrameDataKeys { get; } = new[]
+    {
+        ("output_framearray", 1),
+        ("delete_logo_file", 0),
+    };
+
     /// <summary>The keys a live scan of a recording in progress runs with, from <paramref name="cfg"/>.</summary>
     public static IReadOnlyList<(string Key, int Value)> LiveKeys(PluginConfiguration cfg)
     {
